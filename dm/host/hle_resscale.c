@@ -94,7 +94,24 @@ static _Atomic uint32_t g_scene_bits;
 float dm_arc_scene_scale(void) __attribute__((weak));   // (loader.c: Legends: Arceus's own render scale word; 0 in the other games)
 float dm_scene_scale(void) { float arc = dm_arc_scene_scale ? dm_arc_scene_scale() : 0.0f; if (arc > 0) return arc; uint32_t b = g_scene_bits; float f; memcpy(&f, &b, sizeof f); return b ? f : 1.0f; }
 
+// Scarlet / Violet 4.0.0's own dynamic resolution (12-02 RE): a line every 60 presents for the first 30 seconds of each minute it changes, then each change, so the
+//   phone shows whether the controller runs under the native renderer: the object at [main+0x4734f58]: mode +0x28 (1 = dynamic), its GPU ratio window +0x50 (float,
+//   GPU time / the target), the deepest step +0x54, the current preset index +0x6c. DM_PAL_DYNRES_LOG=0: off
+#include "paldea_fps.h"
+static void pal_dynres_log(void) {
+    static int st = -2, off = -1; static uint8_t *base; static uint64_t n; static int32_t lm = -9, li = -9; static int lines;
+    if (off < 0) { const char *e = getenv("DM_PAL_DYNRES_LOG"); off = e && !strcmp(e, "0"); }
+    if (off || st == -1) return;
+    if (st == -2) { st = -1; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main") && pfps_build(g_mod[i].build_id)) { base = g_mod[i].base; st = 0; } if (st < 0) { if (!g_nmod) st = -2; return; } }
+    uint64_t obj = 0; if (!rd((uint64_t)(uintptr_t)(base + 0x4734f58), &obj, sizeof obj) || !obj) return;
+    int32_t mode = -1, deep = -1, idx = -1; float ratio = -1;
+    rd(obj + 0x28, &mode, 4); rd(obj + 0x50, &ratio, 4); rd(obj + 0x54, &deep, 4); rd(obj + 0x6c, &idx, 4);
+    if ((++n % 60 == 0 && lines < 120) || ((mode != lm || idx != li) && lines < 400)) { lines++;
+        LOG("paldea dynres: mode %d, step %d of %d, GPU ratio %.3f%s", mode, idx, deep, (double)ratio, mode != lm || idx != li ? " (changed)" : ""); }
+    lm = mode; li = idx;
+}
 void dm_res_scale_tick(void) {
+    pal_dynres_log();
     static float game = -1, wrote = -1; static uint64_t n; static int nlog, was_mode = -2, nmode;
     // Under the native renderer (DM_RENDERER=native) the cap and the guard's factor go to the renderer (nr_res_host: its render targets made smaller, in every
     // scene and every pass, any game: Scarlet / Violet have no row here) and the game's own factor is left as the game asks: the factor here was followed only

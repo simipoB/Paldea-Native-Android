@@ -659,6 +659,31 @@ static int galar_res_patch(module_t *m, int64_t p0, int64_t p1) {
     LOG("%s: resolution: the TV-mode window is %ux%u (DM_GALAR_RES; handheld keeps 1280x720)", m->name, W, H);
     return 4;
 }
+// Quality levers for Scarlet / Violet 4.0.0 (12-02 RE on Scarlet's main, every word checked here before it is written; start-up patches):
+//   the game's own dynamic resolution (object at [main+0x4734f58]; presets down to 0.65 x 0.65 at +0x3c5f120) judges its GPU time against 33.33 ms, built as a
+//   double by MOVZ/MOVK into x9 (+0x293dcb4..+0x293dcc0). At 60 fps (DM_FPS_TARGET >= 60) the top MOVK becomes #0x4030: 16.67 ms, so the game lowers its own
+//   3D resolution to hold 60. DM_PAL_DYNRES_60=0 leaves it at 33.33.
+//   DM_PAL_DYNRES_MIN=0.5  one more step down the preset list (the deepest step 4 → 5, 0.5 x 0.5; MOVK at +0x176c6e8), for weak GPUs
+//   DM_PAL_CASCADES=1      one shadow cascade instead of two (the count's MOV at +0x146e860): far shadows are lost
+static int pal_quality(module_t *m, int64_t p0, int64_t p1) {
+    const char *ft = getenv("DM_FPS_TARGET"), *d60 = getenv("DM_PAL_DYNRES_60");
+    int want60 = ft && atoi(ft) >= 60 && !(d60 && !strcmp(d60, "0"));
+    static const struct { const char *env, *want, *what; uint64_t off; uint32_t orig, rep; } Q[] = {
+        { NULL, NULL, "the game's dynamic resolution judged against 16.67 ms (60 fps)", 0x293dcc0, 0xf2e80809u, 0xf2e80609u },
+        { "DM_PAL_DYNRES_MIN", "0.5", "dynamic resolution down to 0.5 x 0.5", 0x176c6e8, 0xf2c00088u, 0xf2c000a8u },
+        { "DM_PAL_CASCADES", "1", "one shadow cascade", 0x146e860, 0x52800048u, 0x52800028u },
+    };
+    int n = 0;
+    for (unsigned i = 0; i < sizeof Q / sizeof *Q; i++) {
+        if (Q[i].env) { const char *e = getenv(Q[i].env); if (!e || strcmp(e, Q[i].want)) continue; } else if (!want60) continue;
+        uint32_t w = 0; int ok = Q[i].off + 4 <= m->text_end;
+        if (ok) { memcpy(&w, m->base + Q[i].off, 4); ok = w == Q[i].orig && !overlaps_rewrite(m, Q[i].off, 4, p0, p1); }
+        if (!ok) { LOG("[RED] %s: %s not applied: +%#llx holds %08x, not %08x", m->name, Q[i].what, (unsigned long long)Q[i].off, w, Q[i].orig); continue; }
+        memcpy(m->base + Q[i].off, &Q[i].rep, 4); mod_page_note(m, Q[i].off, 4); n++;
+        LOG("%s: %s (+%#llx)", m->name, Q[i].what, (unsigned long long)Q[i].off);
+    }
+    return n;
+}
 // Widescreen for Legends: Arceus 1.1.1 (DM_ASPECT=wide, the menu's Picture → Widescreen; off by default): after Fl4sh's Ultrawide mods for 1.1.1, with this screen's own
 //   aspect (DM_WIDE_RATIO, its long side over its short, written by the app) instead of a fixed 21:9. The picture fills the screen (nvn_ovl.h) and the camera sees
 //   as much wider, so nothing is stretched:
@@ -1113,7 +1138,7 @@ static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, in
     (void)modded;
     if (strcmp(m->name, "main")) return 0;
     int n = bmod_apply(m, lim, p0, p1);
-    if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
+    if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1) + pal_quality(m, p0, p1) + gr_hooks(m, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
     if (!strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) return n + arc_wide(m, lim, p0, p1) + arc_res(m, p0, p1) + arc_wide_render(m, p0, p1) + arc_pool_retry(m, lim, p0, p1) + arc_scale(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Arceus 1.1.1: its 60 is hle_nvn.c arc_step, not the Sword / Shield patch; the game renderer after its patches)
     n += wide_patch(m, lim, p0, p1);
     n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1);
