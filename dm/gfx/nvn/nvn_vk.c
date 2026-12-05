@@ -98,7 +98,11 @@ static VkPhysicalDeviceProperties g_props; static VkPhysicalDeviceMemoryProperti
 #include "pso_lru.h"     // which pipelines the cap destroys (pso_evict), least recently used first
 #include "prewarm_policy.h"   // the prewarm's stamp, hold, list compaction and cap share (perf-1124 S3 / S4)
 #include "vk_quirks.h"   // the unified driver layer's table: every per-GPU workaround's default, from one description of the GPU
+#include "pso_guard.h"   // pipelines that crashed the driver at an earlier start: not built again (pg_* below mark_file)
 static gpu_id g_gpuid = { .driver_id = -1 };
+static uint64_t g_pg_ident;   // this driver as one number (pso_guard.h pg_ident: mtl_init, where the driver properties are read)
+static char g_drv_info[256];  // VkPhysicalDeviceDriverProperties.driverInfo where the driver gives it (mtl_init)
+static void pg_init(void); static void pkg_check(void);   // (below mark_file)
 static uint8_t g_st_used;   // stencil bits anything may have set (st_bits)
 static int g_has_swapchain, g_host_import, g_clipctl, g_border, g_stexp, g_divisor, g_eds2, g_moltenvk;
 static int g_mclamp;   // MIRROR_CLAMP_TO_EDGE samplers allowed (VK_KHR_sampler_mirror_clamp_to_edge, or Vulkan 1.2's samplerMirrorClampToEdge); else wrapm falls back
@@ -693,7 +697,7 @@ static void mtl_init_(void) {
         const char *e = getenv("DM_VK_FLOAT_CONTROLS"); g_gpuid.driver_id = drvp ? (int)dp.driverID : -1;
         int arm = gpu_is_arm_driver(&g_gpuid), sec = gpu_is_samsung_driver(&g_gpuid);
         arm_known = 1; if (arm) { g_arm_rel = (int)(g_props.driverVersion >> 22); g_arm_p = (int)(g_props.driverVersion >> 12 & 0x3ff); g_arm_beta = drvp && strstr(dp.driverInfo, "bet") != NULL; }
-        if (drvp) g_drv_id = (int)dp.driverID;
+        if (drvp) { g_drv_id = (int)dp.driverID; snprintf(g_drv_info, sizeof g_drv_info, "%s", dp.driverInfo); }
         g_fctl = fc.shaderSignedZeroInfNanPreserveFloat32 && (e ? atoi(e) != 0 : quirk_default(Q_FLOAT_CONTROLS, &g_gpuid));
         // The test shader below crashed a driver (#89: Mali-G57, the start ended right after this line): a start that dies there leaves the marker, and later starts on
         //   this driver go without float controls (DM_VK_FLOAT_CONTROLS=1 in env.txt tries again). A DM_VK_FLOAT_CONTROLS=1 from the driver check (driver-check.env:
@@ -724,8 +728,11 @@ static void mtl_init_(void) {
     // A driver without Vulkan 1.2 or the float-controls extension: Arm's own when it is ARM's vendor ID and not a driver package (PanVK reports ARM's ID too)
     if (!arm_known && g_props.vendorID == 0x13B5 && !(getenv("DM_VK_DRIVER") && *getenv("DM_VK_DRIVER"))) { g_arm_rel = (int)(g_props.driverVersion >> 22); g_arm_p = (int)(g_props.driverVersion >> 12 & 0x3ff); }
     g_gpuid.arm_rel = g_arm_rel; g_gpuid.arm_p = g_arm_p; g_gpuid.arm_beta = g_arm_beta;   // (the quirk table's description complete from here)
+    pkg_check();   // a driver package that did not load (the phone's own driver answered instead): said, and gpu_id says the phone's own driver
     atomic_store(&g_gpuid_done, 1);
     gpu_id_log(&g_gpuid); quirk_note(Q_FLOAT_CONTROLS, g_fctl, vkq_env_src("DM_VK_FLOAT_CONTROLS"));
+    g_pg_ident = pg_ident(g_props.vendorID, g_gpuid.driver_id, g_props.driverVersion, g_props.deviceName, g_drv_info);
+    pg_init();   // the pipelines that crashed this driver at an earlier start (before the prewarm and the first draw)
     // Arm erratum 3779215 (r38p1 to r49p0 and r50p0 to r51p0, fixed in r49p1 and r52p0; a beta r49p1, the G925's, is not known to have the fix): a clamp to zero of a value
     //   selected between constants compiled as a plain min or max. Shaders on those drivers get spv_clamp_zero; DM_VK_CLAMP_ZERO=0 / 1 decides on any driver
     { const char *e = getenv("DM_VK_CLAMP_ZERO");
@@ -1405,38 +1412,19 @@ bind:
     e.backed = 1; *out = e;
 }
 static _Atomic uint64_t g_pool_late_n, g_pool_late_bytes, g_pool_late_ns;   // pools backed late, their bytes, the time it took (the census line)
-static _Atomic uint64_t g_pool_early_n, g_pool_early_bytes, g_pool_early_ns;   // pools backed when made because their flags say buffer pool (pool_early below)
-// Pools whose NVN flags say the GPU reads them as buffers are backed when they are made, as every pool was before the late backing (0682c76): backing one late, at the GPU's
-//   first read, stalled the replay thread 20-390 ms a pool, on Xclipse 530 89-116 times a run all through play (the 2026-11-25 logs, #383 #384 #398 #400). In every
-//   census so far the flags tell them apart: CPU-writable GPU pools (0x22 CPU uncached + GPU cached, 0x12 GPU uncached, 0x24 CPU cached) are the buffer pools (224 of
-//   236 MB of 0x22 read as buffers) and the late backings were all of them, while CPU-no-access pools (0x21 textures, 0xa1 compressible render targets) and shader code
-//   (0x61) never were: those stay the game's own memory, so the memory saving of the late backing stays. A pool the flags miss is still backed at its first read.
-//   Not for virtual / physical pools (0x100 / 0x200) or unknown flags (-1). DM_VK_POOL_EARLY=0: back only at the first read (v0.99 - v1.01)
-static int pool_early(int flags) {
-    static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_POOL_EARLY"); on = !(e && !atoi(e)); }
-    if (!on || flags < 0) return 0;
-    return !(flags & 0x1) && !(flags & 0x8) && (flags & 0x30) && !(flags & (0x40 | 0x80 | 0x100 | 0x200));   // CPU access, GPU access; not shader code, compressible, physical or virtual
-}
-void mtl_pool_add_ex(const void *mem, uint64_t size, int flags) {
+void mtl_pool_add(const void *mem, uint64_t size) {
     mtl_init();
     uintptr_t pg = (uintptr_t)(g_host_import ? g_host_align : (VkDeviceSize)getpagesize()), lo = (uintptr_t)mem, hi = lo + size;
     uintptr_t a = lo & ~(pg - 1), b = (hi + pg - 1) & ~(pg - 1); VkDeviceSize n = b - a;
     pool_ent e = { lo, hi, a, VK_NULL_HANDLE, VK_NULL_HANDLE, n, mem, NULL, NULL, 0, 0 };
-    e.flags = flags;
+    e.flags = -1;
     if (!pool_lazy()) pool_back(&e);
-    else if (pool_early(flags)) {   // (the pool is not yet in the table nor tracked: backed as before the late backing, late = 0, on the thread making it)
-        uint64_t t0 = mono_ns(); pool_back(&e); uint64_t dt = mono_ns() - t0;
-        uint64_t k = atomic_fetch_add(&g_pool_early_n, 1); atomic_fetch_add(&g_pool_early_bytes, n); atomic_fetch_add(&g_pool_early_ns, dt);
-        if (!k) VLOG("memory pools: pools the GPU reads as buffers (by their flags: CPU-writable GPU pools) get GPU memory when made, not at the first read (DM_VK_POOL_EARLY=0: at the first read)");
-        if (k < 3 || dt > 20000000) VLOG("memory pools: pool %p+%#llx (flags %#x) backed when made (%.2f ms)", mem, (unsigned long long)size, flags, dt / 1e6);
-    }
     pthread_mutex_lock(&g_mu);
     if (g_npool == g_cpool) { g_cpool = g_cpool ? g_cpool * 2 : 64; g_pools = realloc(g_pools, g_cpool * sizeof *g_pools); }
     g_pools[g_npool++] = e; ps_add(g_npool - 1); g_plast = -1;
     g_gfx_bind_gen++;   // (a new pool can reuse a deleted one's buffer handle: draw_'s state shadow binds the streams again)
     pthread_mutex_unlock(&g_mu);
 }
-void mtl_pool_add(const void *mem, uint64_t size) { mtl_pool_add_ex(mem, size, -1); }
 // The game's NVN flags of a pool just made (hle_nvn.c, after mtl_pool_add): for the census line only
 void mtl_pool_flags(const void *mem, int flags) {
     pthread_mutex_lock(&g_mu);
@@ -1557,7 +1545,9 @@ static void shadow_sync(void) {
     pthread_mutex_unlock(&g_mu);
 }
 // What the GPU writes into a mirrored pool (copies, fills, readbacks, writable storage buffers) is copied back to the game's pages when the submission is done
-typedef struct { uint64_t addr, n; } wb_t;
+//   src set: rows the GPU copied into the submission's arena (a staging buffer), copied by the CPU into the game's memory at completion, whatever backs the pool
+//   (wb_note_staged: the linear write-back on Turnip, vk_quirks.h Q_LINEAR_WB_STAGED)
+typedef struct { uint64_t addr, n; const uint8_t *src; uint32_t row, stride, rows; } wb_t;
 static void wb_note(uint64_t addr, uint64_t n);
 // (hle_nvn.c asks only whether shader code sits in a pool: a lookup that never backs one; buf is VK_NULL_HANDLE for a pool not backed yet)
 int mtl_addr(uint64_t addr, uint64_t len, void **buf, uint64_t *off) {
@@ -1584,7 +1574,7 @@ typedef struct { VkBuffer buf; vmalloc_t a; uint8_t *map; VkDeviceSize used, siz
 // (ra / box: the part of the target the pass's contents can write, seg_area: ra 0 unknown (the whole target), 1 known and nothing yet, 2 known: box)
 // (dsk / dsw / dst: a game pass that pass_end closed knows whether it wrote its depth / stencil attachment (P.dwrote / swrote, a clear by load op included) and whether
 //   a draw in it tested either (P.dtest); dsk 0: not known (our own passes, a pass closed elsewhere), taken as written and tested: seg_record_prim's NONE ops)
-typedef struct { int pass, fgp; VkCommandBuffer cb; VkRenderingInfo ri; VkRenderingAttachmentInfo ca[8], da, sa; uint32_t cf[8], dsfmt, samples, work; int ra; VkRect2D box; uint8_t dsk, dsw, dst, own; uint32_t pgd; } seg_t;   // (own / pgd: DM_VK_PASSGPU on held frames: ours, draws in it)
+typedef struct { int pass, fgp; VkCommandBuffer cb; VkRenderingInfo ri; VkRenderingAttachmentInfo ca[8], da, sa; uint32_t cf[8], dsfmt, samples, work; int ra; VkRect2D box; uint8_t dsk, dsw, dst; } seg_t;
 typedef struct {
     VkCommandPool pool; VkCommandBuffer cb, ucb; int ucb_open; uint64_t fence;
     VkCommandBuffer prim; VkCommandBuffer *sec; int nsec, csec; int dec; seg_t *seg; int nseg, cseg; seg_t cur;   // (the held frame's pieces: above; prim the submission's own primary)
@@ -1642,7 +1632,13 @@ static void wb_note(uint64_t addr, uint64_t n) {
     pthread_mutex_lock(&g_mu); int k = pool_find(addr, n); int sh = k >= 0 && g_pools[k].shadow; pthread_mutex_unlock(&g_mu);
     if (!sh) return;
     sub_t *s = g_sub; if (s->nwb == s->cwb) { s->cwb = s->cwb ? s->cwb * 2 : 64; s->wb = realloc(s->wb, sizeof *s->wb * (size_t)s->cwb); }
-    s->wb[s->nwb++] = (wb_t){ addr, n };
+    s->wb[s->nwb++] = (wb_t){ addr, n, NULL, 0, 0, 0 };
+}
+// rows rows of row bytes in the arena at src (tightly packed), for the game's memory at addr, stride bytes apart: copied there at completion (wb_apply)
+static void wb_note_staged(uint64_t addr, const uint8_t *src, uint32_t row, uint32_t stride, uint32_t rows) {
+    if (!g_sub || !rows || !row) return;
+    sub_t *s = g_sub; if (s->nwb == s->cwb) { s->cwb = s->cwb ? s->cwb * 2 : 64; s->wb = realloc(s->wb, sizeof *s->wb * (size_t)s->cwb); }
+    s->wb[s->nwb++] = (wb_t){ addr, (uint64_t)(rows - 1) * stride + row, src, row, stride, rows };
 }
 static VkSemaphore g_tl;
 static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
@@ -1686,6 +1682,10 @@ static uint64_t report_time(sub_t *s, uint32_t q, uint64_t now_ticks) {   // a r
 static void wb_apply(sub_t *s) {
     int wrote = 0;
     for (int i = 0; i < s->nwb; i++) {
+        if (s->wb[i].src) { const wb_t *w = &s->wb[i];   // staged rows (wb_note_staged): the arena is host-visible and coherent, the GPU is done with it
+            dm_guest_write_prepare((void *)(uintptr_t)w->addr, w->n);
+            for (uint32_t r = 0; r < w->rows; r++) memcpy((uint8_t *)(uintptr_t)w->addr + (size_t)r * w->stride, w->src + (size_t)r * w->row, w->row);
+            continue; }
         pthread_mutex_lock(&g_mu); int k = pool_find(s->wb[i].addr, s->wb[i].n); pool_ent e = k >= 0 ? g_pools[k] : (pool_ent){0}; pthread_mutex_unlock(&g_mu);
         if (k < 0 || !e.shadow) continue;
         dm_guest_write_prepare((void *)(uintptr_t)s->wb[i].addr, s->wb[i].n);
@@ -1717,102 +1717,6 @@ static void gpu_ts_done(sub_t *s) {
     uint64_t t[2]; int i = (int)(s - g_subs);
     if (vkGetQueryPoolResults(g_dev, g_tsq, (uint32_t)i * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0]) atomic_fetch_add(&g_gpu[s->frame % GRING].ns, (uint64_t)((t[1] - t[0]) * g_tsper));
     atomic_fetch_sub(&g_gpu[s->frame % GRING].pending, 1);
-}
-// DM_VK_PASSGPU=1 (a measurement, off by default): GPU time per render pass. A timestamp at the top of the pipe before each pass begins and at the bottom after it ends,
-//   in the submission's primary (not in a held frame's pieces: DM_VK_FRAME_HOLD=0 to see them all). On a tiler passes overlap, so each pass is charged its increment
-//   t1 - max (t0, the latest end so far): the increments add up to the time the GPU was busy with passes. Passes are told apart by their targets (size, first colour
-//   format, colour count, depth format) and the how-many-th pass with those targets it is in its frame. Every 300 frames the passes taking most time are logged
-//   ("[passgpu]"), then the counts start again. The timestamps between passes keep the GPU from running a pass into the next: the total is a little above normal
-enum { PG_PER = 512, PG_STATS = 1024, PG_SIGS = 96 };
-typedef struct { uint16_t w, h; uint32_t cf0, dsf; uint8_t nc, ord, own; } pg_sig;
-typedef struct { pg_sig sig; uint32_t draws; uint64_t frame; uint16_t mg, area; } pg_meta;   // (mg: passes merged into it; area: render area, per mille of the target)
-typedef struct { pg_sig sig; double ms; uint64_t n, draws, mg, area; } pg_stat;
-static int g_pg, g_pg_every = 300; static VkQueryPool g_pgq; static double g_pgper;
-static pg_meta g_pgm[NSUB][PG_PER / 2]; static int g_pgn[NSUB], g_pg_open = -1; static uint64_t g_pg_draws0;
-static pg_sig g_pg_fsig[PG_SIGS]; static uint8_t g_pg_fcnt[PG_SIGS]; static int g_pg_nfs; static uint64_t g_pg_fframe = ~0ull;   // (record side: this frame's targets seen)
-static pg_stat g_pgs[PG_STATS]; static int g_pg_ns; static uint64_t g_pg_last, g_pg_from = ~0ull, g_pg_frames, g_pg_lastf = ~0ull; static double g_pg_tot;   // (completion side)
-static uint64_t g_stat_draws;
-static int pg_sig_eq(const pg_sig *a, const pg_sig *b) { return a->w == b->w && a->h == b->h && a->cf0 == b->cf0 && a->dsf == b->dsf && a->nc == b->nc && a->ord == b->ord && a->own == b->own; }
-static void pg_init(uint32_t valid_bits) {
-    const char *e = getenv("DM_VK_PASSGPU"); if (!e || atoi(e) <= 0) return;
-    if (!valid_bits || !(g_props.limits.timestampPeriod > 0)) { VLOG("[passgpu] the queue has no timestamps: no per-pass GPU time"); return; }
-    VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = PG_PER * NSUB };
-    if (vkCreateQueryPool(g_dev, &qi, NULL, &g_pgq)) { g_pgq = VK_NULL_HANDLE; return; }
-    g_pgper = g_props.limits.timestampPeriod; g_pg = 1; { const char *v = getenv("DM_VK_PASSGPU_EVERY"); if (v && atoi(v) > 0) g_pg_every = atoi(v); }   // (DM_VK_PASSGPU_EVERY=<n>: logged every n frames, 1 for a golden frame)
-    VLOG("[passgpu] GPU time per render pass, logged every %d frames (DM_VK_PASSGPU; held frames: each pass or merged run as the flush begins it)", g_pg_every);
-}
-static void pg_sub_begin(sub_t *s) {   // (the primary, before any pass)
-    int i = (int)(s - g_subs); g_pgn[i] = 0;
-    if (g_pg && !s->dec) vkCmdResetQueryPool(s->cb, g_pgq, (uint32_t)i * PG_PER, PG_PER);
-}
-static void pg_pass_begin(VkCommandBuffer cb, const VkRenderingInfo *ri, const uint32_t *cf, uint32_t dsfmt, int own) {
-    g_pg_open = -1; sub_t *s = g_sub;
-    if (!g_pg || !s || s->dec || cb != s->cb) return;
-    int i = (int)(s - g_subs), k = g_pgn[i]; if (k >= PG_PER / 2) return;
-    if (g_frame_no != g_pg_fframe) { g_pg_fframe = g_frame_no; g_pg_nfs = 0; }
-    pg_sig sg = { (uint16_t)(ri->renderArea.offset.x + ri->renderArea.extent.width), (uint16_t)(ri->renderArea.offset.y + ri->renderArea.extent.height),
-                  ri->colorAttachmentCount ? cf[0] : 0, ri->pDepthAttachment && ri->pDepthAttachment->imageView ? dsfmt : 0, (uint8_t)ri->colorAttachmentCount, 0, (uint8_t)own };
-    int j = 0; for (; j < g_pg_nfs; j++) { pg_sig t = g_pg_fsig[j]; t.ord = 0; if (pg_sig_eq(&t, &sg)) break; }
-    if (j == g_pg_nfs && j < PG_SIGS) { g_pg_fsig[j] = sg; g_pg_fcnt[j] = 0; g_pg_nfs++; }
-    if (j < PG_SIGS) sg.ord = g_pg_fcnt[j] < 255 ? g_pg_fcnt[j]++ : 255;
-    g_pgm[i][k] = (pg_meta){ sg, 0, g_frame_no, 0, 1000 }; g_pg_draws0 = g_stat_draws; g_pg_open = k;
-    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_pgq, (uint32_t)(i * PG_PER + 2 * k));
-}
-static void pg_pass_end(VkCommandBuffer cb) {
-    sub_t *s = g_sub; if (g_pg_open < 0 || !s || cb != s->cb) return;
-    int i = (int)(s - g_subs), k = g_pg_open; g_pg_open = -1;
-    g_pgm[i][k].draws = (uint32_t)(g_stat_draws - g_pg_draws0); g_pgn[i] = k + 1;
-    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_pgq, (uint32_t)(i * PG_PER + 2 * k + 1));
-}
-// Held frames (DM_VK_FRAME_HOLD=2): the flush (seg_record_prim) begins each pass, or a run of passes merged into one, in the primary with the render area and stores
-//   decided then; the timestamps go around that. The pass's key is its whole target (as on the unheld path, so the tables compare); mg and area say what the flush did
-static void pg_held_start(sub_t *s) { if (!g_pg) return; int i = (int)(s - g_subs); g_pgn[i] = 0; g_pg_open = -1; vkCmdResetQueryPool(s->prim, g_pgq, (uint32_t)i * PG_PER, PG_PER); }
-static void pg_held_begin(sub_t *s, const seg_t *g, int last, const VkRect2D *ra) {
-    g_pg_open = -1; if (!g_pg) return;
-    int i = (int)(s - g_subs), k = g_pgn[i]; if (k >= PG_PER / 2) return;
-    if (s->frame != g_pg_fframe) { g_pg_fframe = s->frame; g_pg_nfs = 0; }
-    const VkRenderingInfo *ri = &g->ri;
-    pg_sig sg = { (uint16_t)(ri->renderArea.offset.x + ri->renderArea.extent.width), (uint16_t)(ri->renderArea.offset.y + ri->renderArea.extent.height),
-                  ri->colorAttachmentCount ? g->cf[0] : 0, ri->pDepthAttachment && ri->pDepthAttachment->imageView ? g->dsfmt : 0, (uint8_t)ri->colorAttachmentCount, 0, g->own };
-    int j = 0; for (; j < g_pg_nfs; j++) { pg_sig t = g_pg_fsig[j]; t.ord = 0; if (pg_sig_eq(&t, &sg)) break; }
-    if (j == g_pg_nfs && j < PG_SIGS) { g_pg_fsig[j] = sg; g_pg_fcnt[j] = 0; g_pg_nfs++; }
-    if (j < PG_SIGS) sg.ord = g_pg_fcnt[j] < 255 ? g_pg_fcnt[j]++ : 255;
-    uint32_t d = 0; for (int q = (int)(g - s->seg); q <= last; q += 2) d += s->seg[q].pgd;
-    double full = (double)ri->renderArea.extent.width * ri->renderArea.extent.height, a = (double)ra->extent.width * ra->extent.height;
-    g_pgm[i][k] = (pg_meta){ sg, d, s->frame, (uint16_t)((last - (int)(g - s->seg)) / 2), (uint16_t)(full > 0 ? 1000 * a / full + 0.5 : 1000) }; g_pg_open = k;
-    vkCmdWriteTimestamp(s->prim, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_pgq, (uint32_t)(i * PG_PER + 2 * k));
-}
-static void pg_held_end(sub_t *s) {
-    if (!g_pg || g_pg_open < 0) return; int i = (int)(s - g_subs), k = g_pg_open; g_pg_open = -1; g_pgn[i] = k + 1;
-    vkCmdWriteTimestamp(s->prim, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_pgq, (uint32_t)(i * PG_PER + 2 * k + 1));
-}
-static int pg_cmp(const void *a, const void *b) { double x = ((const pg_stat *)a)->ms, y = ((const pg_stat *)b)->ms; return x < y ? 1 : x > y ? -1 : 0; }
-static void pg_done(sub_t *s) {   // (the completion thread, submissions in order)
-    if (!g_pg) return;
-    int i = (int)(s - g_subs), n = g_pgn[i]; if (!n) return;
-    static uint64_t t[PG_PER];
-    if (vkGetQueryPoolResults(g_dev, g_pgq, (uint32_t)i * PG_PER, (uint32_t)(2 * n), sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
-    for (int k = 0; k < n; k++) {
-        const pg_meta *m = &g_pgm[i][k]; uint64_t t0 = t[2 * k], t1 = t[2 * k + 1];
-        if (g_pg_from == ~0ull) g_pg_from = m->frame;
-        if (m->frame != g_pg_lastf) { g_pg_lastf = m->frame; g_pg_frames++; }
-        if (t1 < t0) continue;
-        uint64_t st = t0 > g_pg_last ? t0 : g_pg_last; double ms = t1 > st ? (double)(t1 - st) * g_pgper / 1e6 : 0; if (t1 > g_pg_last) g_pg_last = t1;
-        int j = 0; for (; j < g_pg_ns; j++) if (pg_sig_eq(&g_pgs[j].sig, &m->sig)) break;
-        if (j == g_pg_ns) { if (j >= PG_STATS) continue; g_pgs[j] = (pg_stat){ m->sig, 0, 0, 0, 0, 0 }; g_pg_ns++; }
-        g_pgs[j].ms += ms; g_pgs[j].n++; g_pgs[j].draws += m->draws; g_pgs[j].mg += m->mg; g_pgs[j].area += m->area; g_pg_tot += ms;
-    }
-    if (g_pg_frames >= (uint64_t)g_pg_every) {
-        double f = (double)g_pg_frames; qsort(g_pgs, (size_t)g_pg_ns, sizeof *g_pgs, pg_cmp);
-        VLOG("[passgpu] frames %llu-%llu: passes %.2f ms a frame in %d kinds of pass; the ones taking most (ms a frame, share, passes and draws a frame; target WxH, colour formats x count, depth format, k-th such pass in the frame):",
-             (unsigned long long)g_pg_from, (unsigned long long)g_pg_lastf, g_pg_tot / f, g_pg_ns);
-        static int rows; if (!rows) { const char *v = getenv("DM_VK_PASSGPU_ROWS"); rows = v && atoi(v) > 0 ? atoi(v) : 24; }   // (DM_VK_PASSGPU_ROWS: rows logged, 24)
-        for (int j = 0; j < g_pg_ns && j < rows; j++) { const pg_stat *p = &g_pgs[j];
-            VLOG("[passgpu] %5.2f ms %4.1f %%  %4.1f x %6.1f draws  %ux%u c%u x%u d%u #%u  area %3.0f %%%s%s", p->ms / f, g_pg_tot > 0 ? 100 * p->ms / g_pg_tot : 0, p->n / f, p->n ? (double)p->draws / f : 0,
-                 p->sig.w, p->sig.h, p->sig.cf0, p->sig.nc, p->sig.dsf, p->sig.ord, p->n ? p->area / (10.0 * p->n) : 100, p->mg ? "  +merged" : "", p->sig.own ? " (ours: present / scaling / overlay)" : "");
-            if (p->mg) VLOG("[passgpu]        (%.1f passes merged in a frame)", p->mg / f); }
-        g_pg_ns = 0; g_pg_tot = 0; g_pg_frames = 0; g_pg_from = ~0ull;
-    }
 }
 // A GPU wait (a timeline semaphore, else a fence) that does not give up on an error a wait may not return: Arm's driver waits with ppoll() and does not restart it when a
 // signal interrupts it, and the wait ends with VK_ERROR_INITIALIZATION_FAILED (-3) (MaliBridge MK-01: every 7-10 s on a Mali-G925 under Android's runtime). Such a wait is
@@ -1846,7 +1750,7 @@ static void *completion_main(void *unused) { DM_THREAD_NAME("dm-complete");
             if (late != want) { late = want; late_t = now; } else if (told != want && now - late_t > 10000000000ull) { told = want; nvn_vk_crumbs_dump("GPU hang: a submission more than 10 s late"); }
             continue; }
         if (r) { nvn_vk_crumbs_dump("device lost"); VDIE("%s failed: %d (device lost?)", g_tlsem ? "vkWaitSemaphores" : "vkWaitForFences", r); }
-        cr_completed(s); post_apply(s); gpu_ts_done(s); pg_done(s);
+        cr_completed(s); post_apply(s); gpu_ts_done(s);
         pthread_mutex_lock(&g_cmu);
         memmove(g_inflight, g_inflight + 1, (size_t)--g_nin * sizeof *g_inflight);
         atomic_store(&g_done, want);
@@ -1884,8 +1788,7 @@ static void completion_start(void) {
 #endif
         if (g_qf < nq && qp[g_qf].timestampValidBits && g_props.limits.timestampPeriod > 0 && want_ts) {
             VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NSUB };
-            if (vkCreateQueryPool(g_dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE; g_tsper = g_props.limits.timestampPeriod; }
-        pg_init(g_qf < nq ? qp[g_qf].timestampValidBits : 0); }
+            if (vkCreateQueryPool(g_dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE; g_tsper = g_props.limits.timestampPeriod; } }
     report_ts_init();
     pthread_t t; pthread_create(&t, NULL, completion_main, NULL); pthread_detach(t);
 }
@@ -1974,7 +1877,6 @@ void mtl_sub_begin(void) {
         atomic_fetch_add(&g_gpu[k].pending, 1);
         vkCmdResetQueryPool(s->cb, g_tsq, (uint32_t)i * 2, 2); vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_tsq, (uint32_t)i * 2); }
     cr_sub_begin(s);
-    pg_sub_begin(s);   // (DM_VK_PASSGPU)
     g_sub = s;
     g_bar_clean = g_after_pass = 0;
     static int inited; if (!inited) { inited = 1; state_reset(); }
@@ -2195,7 +2097,7 @@ static VkRect2D seg_area(const sub_t *s, int i, int last) {
 static void seg_pass_begin(const VkRenderingInfo *ri, const uint32_t *cf, uint32_t dsfmt, uint32_t samples, int game) {   // the gap ends; the pass's contents go to a secondary
     sub_t *s = g_sub; VKCHECK(vkEndCommandBuffer(s->cb)); seg_push(s, (seg_t){ .pass = 0, .fgp = -1, .cb = s->cb, .work = g_gap_work }); g_gap_cb = VK_NULL_HANDLE;
     seg_t *g = &s->cur; memset(g, 0, sizeof *g); g->pass = 1; g->fgp = g_seg_fgp; g->ri = *ri; g->dsfmt = dsfmt; g->samples = samples ? samples : 1;
-    g->ra = game && seg_area_ok(ri) && ra_on() ? 1 : 0; g->own = !game; g->pgd = (uint32_t)g_stat_draws;   // (a game's pass: its area measured as its contents are recorded, seg_area_note)
+    g->ra = game && seg_area_ok(ri) && ra_on() ? 1 : 0;   // (a game's pass: its area measured as its contents are recorded, seg_area_note)
     for (uint32_t i = 0; i < ri->colorAttachmentCount && i < 8; i++) { g->ca[i] = ri->pColorAttachments[i]; g->cf[i] = cf && ri->pColorAttachments[i].imageView ? cf[i] : 0; }
     if (ri->pDepthAttachment) g->da = *ri->pDepthAttachment;
     if (ri->pStencilAttachment) g->sa = *ri->pStencilAttachment;
@@ -2216,7 +2118,6 @@ static void rend_begin(VkCommandBuffer cb, const VkRenderingInfo *ri, const uint
     int game = g_ra_next; g_ra_next = 0;
     if (g_sub && g_sub->dec && cb == g_sub->cb && !g_seg_in && !swapchain) { seg_pass_begin(ri, cf, dsfmt, samples, game); g_seg_fgp = -1; return; }
     g_seg_fgp = -1;
-    pg_pass_begin(cb, ri, cf, dsfmt, swapchain || !game);   // (DM_VK_PASSGPU)
     rend_begin_ex(cb, ri, cf, dsfmt, samples, swapchain, 0, NULL);
 }
 // (area: the render area when it is smaller than ri's, seg_area; the framebuffer stays the size of ri's, so the cached ones serve both)
@@ -2262,9 +2163,8 @@ static void rend_begin_ex(VkCommandBuffer cb, const VkRenderingInfo *ri, const u
 static void rend_end(VkCommandBuffer cb) {
     // (a held frame: the pass's secondary ends and a new gap begins; the breadcrumbs' pass closes there, its GPU mark with DM_VK_BREADCRUMBS in the gap, after the pass:
     //   a fill is not allowed inside a pass. That mark is work in the gap, so with breadcrumbs on the passes around it are not run as one, seg_record_prim)
-    if (g_sub && g_sub->dec && g_seg_in && cb == g_sub->cb) { VKCHECK(vkEndCommandBuffer(cb)); g_sub->cur.pgd = (uint32_t)g_stat_draws - g_sub->cur.pgd; seg_push(g_sub, g_sub->cur); g_seg_in = 0; seg_gap_begin(g_sub); cr_pass_end(g_sub->cb); return; }
+    if (g_sub && g_sub->dec && g_seg_in && cb == g_sub->cb) { VKCHECK(vkEndCommandBuffer(cb)); seg_push(g_sub, g_sub->cur); g_seg_in = 0; seg_gap_begin(g_sub); cr_pass_end(g_sub->cb); return; }
     if (g_dynren) vkCmdEndRendering(cb); else vkCmdEndRenderPass(cb);
-    pg_pass_end(cb);   // (DM_VK_PASSGPU)
     cr_pass_end(cb);   // (breadcrumbs: with DM_VK_BREADCRUMBS the GPU marks the pass done)
 }
 // the render pass a secondary's contents are recorded against: the one rend_begin_ex would begin for ri (compatibility leaves the load / store ops out)
@@ -2305,6 +2205,94 @@ static int fd_export_mark(int op) {
     if (!op) return access(m, F_OK) == 0;
     FILE *f = fopen(m, "w"); if (f) { fputs("allocating exportable GPU memory for the first pool; if this file is still here the driver crashed doing so, and the next start moves its mappings instead\n", f); fclose(f); }
     return f != NULL;
+}
+// ---- Pipelines that crashed the driver (pso_guard.h): the marker pso_inflight and the list pso_skip.txt, next to the pipeline cache ----
+//   Each build (pso_make, prewarm_compute, dispatch) writes its shader keys into its thread's slot first (pg_begin: one pwrite) and clears it after (pg_end); the
+//   crash handler marks the slot of the thread that crashed (nvn_vk_pso_crash_note). pg_init, at start once the driver is known, takes what the last run left
+//   into the list. Cheap: two small pwrites a pipeline, and a lookup only while the list has something. DM_VK_PSO_SKIP=0: none of it
+static int g_pg_on, g_pg_fd = -1; static pg_list g_pg; static pthread_mutex_t g_pg_mu = PTHREAD_MUTEX_INITIALIZER;
+static pg_slot g_pg_mem[PG_SLOTS];   // what each slot holds now (the crash handler finds its thread's slot here, without reading the file)
+static _Atomic int g_pg_next; static __thread int t_pg_slot = -1;
+static int pg_path(const char *name, char *m, size_t n) {
+    const char *pc = getenv("DM_VK_PCACHE"); if (!pc) return 0;
+    snprintf(m, n, "%s", pc); char *sl = strrchr(m, '/'); if (!sl) return 0; snprintf(sl + 1, n - (size_t)(sl + 1 - m), "%s", name); return 1;
+}
+static void pg_init(void) {
+    const char *e = getenv("DM_VK_PSO_SKIP"); if (e && !strcmp(e, "0")) { VLOG("pipelines that crashed the driver: not tracked (DM_VK_PSO_SKIP=0)"); return; }
+    char mp[1100], lp[1100]; if (!pg_path("pso_inflight", mp, sizeof mp) || !pg_path("pso_skip.txt", lp, sizeof lp)) return;
+    pg_slot old[PG_SLOTS]; memset(old, 0, sizeof old);
+    int fd = open(mp, O_RDONLY | O_CLOEXEC); if (fd >= 0) { ssize_t got = pread(fd, old, sizeof old, 0); if (got < 0) memset(old, 0, sizeof old); close(fd); }
+    int had = pg_load(lp, g_pg_ident, &g_pg), n0 = g_pg.n, ns0 = g_pg.ns, sus = 0;
+    if (had < 0) { VLOG("pipelines that crashed the driver: the list was another driver's (pso_skip.txt): it starts over"); unlink(lp); }
+    int added = pg_take(&g_pg, old, PG_SLOTS, &sus);
+    for (int i = 0; i < PG_SLOTS; i++) { const pg_slot *s = &old[i]; if (s->magic != PG_MAGIC) continue;
+        char a[17], b[17]; pg_hex(s->k0, 8, a); pg_hex(s->k1, 8, b); uint8_t k[16]; pg_keys(s->k0, s->k1, k);
+        int skip = pg_find(g_pg.e, g_pg.n, (int)s->kind, k) >= 0;
+        int gr = s->kind != PG_COMPUTE;
+        VLOG("%sthe last run ended while %s the %s pipeline (%s %s%s%s): %s", skip ? "[RED] " : "", s->crashed ? "the driver crashed building" : "this phone built",
+             gr ? "graphics" : "compute", gr ? "vertex" : "compute", a, gr ? " fragment " : "", gr ? b : "",
+             s->ident != g_pg_ident ? "another driver's, not counted" : skip ? "skipped on this driver from now on" : "noted, skipped if a run ends in it again"); }
+    if (added || had < 0 || g_pg.n != n0 || g_pg.ns != ns0 || sus) { if (g_pg.n || g_pg.ns) pg_save(lp, &g_pg); else unlink(lp); }
+    if (g_pg.n) VLOG("[RED] %d pipeline%s skipped on this driver: %s crashed it at an earlier start (%s; delete it or DM_VK_PSO_SKIP=0 to build them again)", g_pg.n, g_pg.n == 1 ? "" : "s",
+                     g_pg.n == 1 ? "it" : "they", lp);
+    g_pg_fd = open(mp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (g_pg_fd < 0) { VLOG("pipelines that crashed the driver: %s could not be made (errno %d): not tracked", mp, errno); return; }
+    if (ftruncate(g_pg_fd, (off_t)sizeof(pg_slot) * PG_SLOTS)) {}
+    g_pg_on = 1;
+}
+// the slot of this thread (one per building thread: prewarm, workers, the replay; threads past PG_SLOTS share)
+static int pg_begin(int kind, const uint8_t k0[8], const uint8_t k1[8]) {
+    if (!g_pg_on) return -1;
+    if (t_pg_slot < 0) t_pg_slot = atomic_fetch_add(&g_pg_next, 1) % PG_SLOTS;
+    pg_slot s; memset(&s, 0, sizeof s); s.magic = PG_MAGIC; s.kind = (uint32_t)kind; s.ident = g_pg_ident; s.tid = (int32_t)gettid();
+    memcpy(s.k0, k0, 8); if (k1) memcpy(s.k1, k1, 8);
+    g_pg_mem[t_pg_slot] = s;
+    if (pwrite(g_pg_fd, &s, sizeof s, (off_t)t_pg_slot * (off_t)sizeof s) != (ssize_t)sizeof s) return -1;
+    return t_pg_slot;
+}
+static void pg_end(int slot) {
+    if (slot < 0 || g_pg_fd < 0) return;
+    static const uint32_t z = 0; g_pg_mem[slot].magic = 0; if (pwrite(g_pg_fd, &z, sizeof z, (off_t)slot * (off_t)sizeof(pg_slot))) {}
+}
+// the crash handler (host/crash.c on_crash, before its record): the slot of the crashing thread marked "crashed". pwrite and gettid only
+void nvn_vk_pso_crash_note(void) {
+    if (g_pg_fd < 0) return;
+    int32_t tid = (int32_t)gettid(); static const uint32_t one = 1;
+    for (int i = 0; i < PG_SLOTS; i++) if (g_pg_mem[i].magic == PG_MAGIC && g_pg_mem[i].tid == tid)
+        if (pwrite(g_pg_fd, &one, sizeof one, (off_t)i * (off_t)sizeof(pg_slot) + (off_t)offsetof(pg_slot, crashed))) {}
+}
+// 1: this pipeline is on the list (not built); what: logged once per shader pair, in red
+static int pg_skipped(int kind, const uint8_t k0[8], const uint8_t k1[8], const char *a, const char *b) {
+    if (!g_pg.n) return 0;
+    uint8_t k[16]; pg_keys(k0, k1, k);
+    pthread_mutex_lock(&g_pg_mu); int i = pg_find(g_pg.e, g_pg.n, kind, k), say = i >= 0 && !g_pg.e[i].said; if (say) g_pg.e[i].said = 1; pthread_mutex_unlock(&g_pg_mu);
+    if (say) VLOG("[RED] pipeline skipped: it crashed the driver last time (%s %s%s%s; its draws are left out, as a missing shader's)", kind == PG_COMPUTE ? "compute" : "vertex", a,
+                  b ? " fragment " : "", b ? b : "");
+    return i >= 0;
+}
+// A driver package (DM_VK_DRIVER) that libadrenotools did not load: it falls back to the phone's own driver without telling (logcat "hook failed: ... falling
+//   back!": a Qualcomm package needing android.hardware.graphics.allocator-V2-ndk.so, which the Galaxy Z Fold4 does not have), and the game ran on the system
+//   driver that crashed it while the log said "a driver package". After the device is made: where its functions come from (dladdr of vkCreateGraphicsPipelines: the
+//   phone's /vendor or /system library, not the package's file) and whether the driver is the kind the package is (Mesa Turnip: driver ID 18, PanVK 20). On a
+//   mismatch: a red line, gpu_id says the phone's own driver, the start goes on as one on it (DM_VK_DRIVER unset; DM_VK_DRIVER_NOT_LOADED names the package), the
+//   debug report's gpu.txt gets the line and the setup screen tells the player (android_main.c dm_driver_note)
+static void pkg_check(void) {
+#ifdef __ANDROID__
+    const char *drv = getenv("DM_VK_DRIVER"); if (!drv || !*drv) return;
+    Dl_info di; const char *lib = vkCreateGraphicsPipelines && dladdr((void *)vkCreateGraphicsPipelines, &di) && di.dli_fname ? di.dli_fname : NULL;
+    struct stat a, b; int same = lib && !stat(lib, &a) && !stat(drv, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    int sys = lib && !same && (!strncmp(lib, "/vendor/", 8) || !strncmp(lib, "/system/", 8) || !strncmp(lib, "/odm/", 5) || !strncmp(lib, "/apex/", 6));
+    int want = strcasestr(drv, "turnip") || strcasestr(drv, "freedreno") ? 18 : strcasestr(drv, "panvk") || strcasestr(drv, "panfrost") ? 20 : -1;
+    int id_wrong = want >= 0 && g_gpuid.driver_id >= 0 && g_gpuid.driver_id != want;
+    VLOG("driver package %s: its functions come from %s (%s); driver ID %d, version %#x, \"%s\"", drv, lib ? lib : "(unknown)", same ? "the package's library" : sys ? "the phone's own driver" : "another library",
+         g_gpuid.driver_id, g_props.driverVersion, g_drv_info);
+    if (!sys && !id_wrong) return;
+    char t[1400]; snprintf(t, sizeof t, "the driver package did not load (%s): the system driver is used (%s %s, driver ID %d, version %#x%s%s)", drv, g_props.deviceName,
+                           sys ? lib : "not the package's kind of driver", g_gpuid.driver_id, g_props.driverVersion, g_drv_info[0] ? ", " : "", g_drv_info);
+    VLOG("[RED] %s", t);
+    setenv("DM_VK_DRIVER_NOT_LOADED", drv, 1); unsetenv("DM_VK_DRIVER"); g_gpuid.custom = 0;
+    { extern void dm_driver_note(const char *text) __attribute__((weak)); if (dm_driver_note) dm_driver_note(t); }
+#endif
 }
 static int mirror_ordered(void);
 static void queue_submit(VkCommandBuffer *cbs, uint32_t n, uint64_t signal, VkFence vf) {
@@ -5511,7 +5499,9 @@ static void prewarm_compute(void) {
             if (!cs || !pl) { missing++; continue; }
             VkComputePipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs->mod, .pName = "main" }, .layout = pl };
             VkPipeline pp = VK_NULL_HANDLE;
-            if (vkCreateComputePipelines(g_dev, g_pcache, 1, &ci, NULL, &pp)) failed++; else { vkDestroyPipeline(g_dev, pp, NULL); built++; } }
+            if (pg_skipped(PG_COMPUTE, k, NULL, cs->key, NULL)) { failed++; continue; }   // (it crashed this driver at an earlier start: pso_guard.h)
+            int pgs = pg_begin(PG_COMPUTE, k, NULL); VkResult cr = vkCreateComputePipelines(g_dev, g_pcache, 1, &ci, NULL, &pp); pg_end(pgs);
+            if (cr) failed++; else { vkDestroyPipeline(g_dev, pp, NULL); built++; } }
         fclose(f); }
     if (n) VLOG("prewarm: %d compute pipelines listed: %d built into the pipeline cache, %d failed, %d with a shader missing, %.1f s", n, built, failed, missing, (mono_ns() - t0) / 1e9);
 }
@@ -5707,6 +5697,9 @@ static VkPipeline pso_make_(vprog *pr, pkey k, const sst *ss) {
     VkGraphicsPipelineCreateInfo gi = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = nst, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &bs, .pDynamicState = &dy, .layout = prog_layout(pr, 0) };
     if (!g_dynren) { gi.pNext = NULL; gi.renderPass = rp_for_pipeline(ncb, cf, k.dfmt ? k.dfmt : k.sfmt, k.samples, 0); gi.subpass = 0; }
+    // a pipeline whose build crashed this driver at an earlier start is not built again (pso_guard.h): its draws are left out
+    uint8_t pk0[8] = {0}, pk1[8] = {0}; if (vs) hexkey(vs->key, pk0); if (fs) hexkey(fs->key, pk1);
+    if (pg_skipped(PG_GRAPHICS, pk0, pk1, vs ? vs->key : "-", fs ? fs->key : NULL)) return VK_NULL_HANDLE;
 #ifdef __ANDROID__
     // the last line before a driver crash names the shaders it was compiling. One line per pipeline was ~4000 line-buffered writes in every start's wait (perf-1124
     //   S6): only with DM_VK_PIPE_LOG=1, or at the start after one that crashed with the device up (boot_state: DM_LAST_CRASH_DEVICE), so a crash that comes
@@ -5720,7 +5713,9 @@ static VkPipeline pso_make_(vprog *pr, pkey k, const sst *ss) {
     //   is made without the cache on PowerVR; every other pipeline, and every other GPU, keeps it
     VkPipelineCache pc_ = g_pcache;
     if (quirk_default(Q_PCACHE_GAPS_OFF, &g_gpuid) && !g_dynren) for (uint32_t i = 0; i < ncb; i++) if (!cf[i]) { pc_ = VK_NULL_HANDLE; break; }
+    int pgs = pg_begin(PG_GRAPHICS, pk0, pk1);   // (the build marked while it runs: pso_guard.h)
     VkResult r = vkCreateGraphicsPipelines(g_dev, pc_, 1, &gi, NULL, &p);
+    pg_end(pgs);
     if (r == VK_INCOMPLETE && p) { RED_ONCE(107, "graphics pipeline creation answered VK_INCOMPLETE (out of spec; Mali, Adreno 5xx): the pipeline it made is used"); r = VK_SUCCESS; }
     if (r) { VLOG("[RED] graphics pipeline (vertex %s fragment %s) failed: %d", vs->key, fs ? fs->key : "-", r); return VK_NULL_HANDLE; }
     return p;
@@ -6608,7 +6603,10 @@ static void dispatch(const p_dispatch *dp) {
     VkPipelineLayout pl = prog_layout(pr, 1); g_np = pr->np[1];
     void *key = pr; VkPipeline p = nvn_hm_get(&g_cps, &key);
     if (!p) { VkComputePipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs->mod, .pName = "main" }, .layout = pl };
-        if (vkCreateComputePipelines(g_dev, g_pcache, 1, &ci, NULL, &p)) { VLOG("[RED] compute pipeline %s failed", cs->key); return; }
+        uint8_t ck[8] = {0}; hexkey(cs->key, ck);
+        if (pg_skipped(PG_COMPUTE, ck, NULL, cs->key, NULL)) return;   // (it crashed this driver at an earlier start: the dispatch left out, pso_guard.h)
+        int pgs = pg_begin(PG_COMPUTE, ck, NULL); VkResult cr = vkCreateComputePipelines(g_dev, g_pcache, 1, &ci, NULL, &p); pg_end(pgs);
+        if (cr) { VLOG("[RED] compute pipeline %s failed", cs->key); return; }
         nvn_hm_put(&g_cps, &key, p); cs_record(cs); }   // (listed for the next start's prewarm: prewarm_compute)
     outside_pass();
     VkCommandBuffer cb = CB();
@@ -7008,6 +7006,25 @@ static void copy_t2t(const p_copy_t2t *c) {
           int bw, bh, bpb = nvn_fmt_bpb(c->dst->d.format, &bw, &bh);
           if (bpb && bw == 1 && bh == 1) {
               size_t stride = c->dst->d.stride ? c->dst->d.stride : (size_t)c->dst->d.width * bpb;
+              // Mesa Turnip (vk_quirks.h Q_LINEAR_WB_STAGED; DM_VK_LINEAR_WB_STAGED=0 / 1 decides on any driver): not straight into the pool's memory (a dma-buf there,
+              //   device lost right after Violet's ID photo on a Galaxy Z Fold4) but into a staging buffer of the submission's arena, which the CPU copies into the
+              //   game's memory when the submission is done (wb_apply, through the write tracking's dm_guest_write_prepare), before the game sees its fence
+              static int staged = -1; if (staged < 0) { const char *e = getenv("DM_VK_LINEAR_WB_STAGED");
+                  staged = quirk_note(Q_LINEAR_WB_STAGED, e ? atoi(e) != 0 : quirk_default(Q_LINEAR_WB_STAGED, &g_gpuid), e != NULL); }
+              if (staged && c->dr.width > 0 && c->dr.height > 0 && g_sub) {
+                  uint32_t rowb = (uint32_t)c->dr.width * (uint32_t)bpb, hh = (uint32_t)c->dr.height;
+                  VkBuffer sb; VkDeviceSize so; uint8_t *sp = arena_alloc(g_sub, (VkDeviceSize)rowb * hh, &sb, &so);
+                  VkBufferImageCopy r = { .bufferOffset = so, .imageSubresource = { d->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : d->aspect, 0, dz0 + (uint32_t)c->dr.zoffset, 1 },
+                                          .imageOffset = { c->dr.xoffset, c->dr.yoffset, 0 }, .imageExtent = { (uint32_t)c->dr.width, hh, 1 } };
+                  vkCmdCopyImageToBuffer(CB(), d->img, VK_IMAGE_LAYOUT_GENERAL, sb, 1, &r);
+                  VkMemoryBarrier hb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+                  vkCmdPipelineBarrier(CB(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL);
+                  barrier_all(CB());
+                  wb_note_staged((uint64_t)(uintptr_t)(c->dst->mem + (size_t)c->dr.yoffset * stride + (size_t)c->dr.xoffset * bpb), sp, rowb, (uint32_t)stride, hh);
+                  static int said; if (!said++) VLOG("linear texture %ux%u (format %#x, stride %zu) written by a texture copy: also written to its memory through a staging buffer and the CPU (Q_LINEAR_WB_STAGED)",
+                                                     c->dst->d.width, c->dst->d.height, c->dst->d.format, stride);
+                  return;
+              }
               p_copy_b2t wb; memset(&wb, 0, sizeof wb);
               wb.src = (uint64_t)(uintptr_t)(c->dst->mem + (size_t)c->dr.yoffset * stride + (size_t)c->dr.xoffset * bpb); wb.tex = c->dst; wb.view = c->dv; wb.has_view = c->has_dv; wb.r = c->dr;
               wb.r.depth = 1;
@@ -8753,10 +8770,8 @@ static void pool_census(void) {
     for (int k = 0; k < ng && o < (int)sizeof fl - 120; k++)
         o += snprintf(fl + o, sizeof fl - (size_t)o, "%s%#x: %d, %.0f MB (buffers %.0f, textures only %.0f, neither %.0f)", k ? "; " : "", g[k].flags, g[k].n, g[k].b / M, g[k].buf / M, g[k].tex / M, g[k].none / M);
     if (other) snprintf(fl + o, sizeof fl - (size_t)o, "; %d more with other flags", other);
-    VLOG("[mem] pool census: %d pools, %.0f MB: read as buffers %d (%.0f MB), texture data only %d (%.0f MB), neither %d (%.0f MB); on GPU memory %d (%.0f MB; %llu backed when made, %.0f MB, %.0f ms; %llu backed late, %.0f MB, %.0f ms in all; %s); by flags %s",
-         n, all / M, nbuf, bbuf / M, ntex, btex / M, nnone, bnone / M, nback, bback / M,
-         (unsigned long long)atomic_load(&g_pool_early_n), atomic_load(&g_pool_early_bytes) / M, atomic_load(&g_pool_early_ns) / 1e6,
-         (unsigned long long)atomic_load(&g_pool_late_n), atomic_load(&g_pool_late_bytes) / M,
+    VLOG("[mem] pool census: %d pools, %.0f MB: read as buffers %d (%.0f MB), texture data only %d (%.0f MB), neither %d (%.0f MB); on GPU memory %d (%.0f MB; %llu backed late, %.0f MB, %.0f ms in all; %s); by flags %s",
+         n, all / M, nbuf, bbuf / M, ntex, btex / M, nnone, bnone / M, nback, bback / M, (unsigned long long)atomic_load(&g_pool_late_n), atomic_load(&g_pool_late_bytes) / M,
          atomic_load(&g_pool_late_ns) / 1e6, pool_lazy() ? "only pools read as buffers" : "every pool", fl);
 }
 // Once a minute: where the renderer's memory is, so growth can be told apart (caches that level off: shaders, pipelines; anything else that keeps rising is a leak)
@@ -8859,7 +8874,6 @@ static void ds_none(sub_t *s, int i, int last) {
 static void seg_record_prim(sub_t *s) {
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VKCHECK(vkBeginCommandBuffer(s->prim, &bi));
-    pg_held_start(s);   // (DM_VK_PASSGPU)
     pthread_mutex_lock(&g_fgrmu); fgr_rstart_build();
     for (int i = 0; i < s->nseg; i++) { seg_t *g = &s->seg[i];
         if (!g->pass) { vkCmdExecuteCommands(s->prim, 1, &g->cb); continue; }
@@ -8876,11 +8890,9 @@ static void seg_record_prim(sub_t *s) {
         VkRect2D ra = seg_area(s, i, last); const VkRect2D *fa = &g->ri.renderArea;   // (the part of the targets these passes' draws reach)
         int small = ra.offset.x != fa->offset.x || ra.offset.y != fa->offset.y || ra.extent.width != fa->extent.width || ra.extent.height != fa->extent.height;
         g_ra_px_full += (uint64_t)fa->extent.width * fa->extent.height; g_ra_px += (uint64_t)ra.extent.width * ra.extent.height; g_ra_n += small;
-        pg_held_begin(s, g, last, &ra);   // (DM_VK_PASSGPU)
         rend_begin_ex(s->prim, &g->ri, g->cf, g->dsfmt, g->samples, 0, 1, small ? &ra : NULL);
         for (int j = i; j <= last; j += 2) vkCmdExecuteCommands(s->prim, 1, &s->seg[j].cb);
         if (g_dynren) vkCmdEndRendering(s->prim); else vkCmdEndRenderPass(s->prim);
-        pg_held_end(s);
         i = last;
     }
     pthread_mutex_unlock(&g_fgrmu);
