@@ -32,6 +32,10 @@ t_hmap: t_hmap.c ../nvn/nvn_hmap.h
 	clang -O1 -Wall -o $@ t_hmap.c
 t_cover: t_cover.c ../nvn/nvn_cover.h
 	clang -O1 -Wall -o $@ t_cover.c
+t_spv_light: t_spv_light.c ../native/nr_spv_light.h
+	cc -O1 -Wall -Wextra -o $@ t_spv_light.c
+t_spv_pcf: t_spv_pcf.c ../native/nr_spv_pcf.h
+	cc -O1 -Wall -Wextra -o $@ t_spv_pcf.c
 t_pace: t_pace.c ../nvn/nvn_pace.h
 	clang -O1 -Wall -o $@ t_pace.c
 t_vk_pace: t_vk_pace.c ../nvn/vk_pace.h
