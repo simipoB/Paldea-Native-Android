@@ -27,6 +27,9 @@ GENS = {
                'XLATE_DEBUG 1 by default (dmsh_chain.py / dmsh_build.py), Program.cs without the DebugMode retry; Arceus Native and Paldea Native ship it',
     'pre-fmz-drawp': 'pre-fmz with one change in Program.cs: QueryHasConstantBufferDrawParameters answers true, so vertex shaders read gl_BaseInstance / gl_BaseVertex / gl_DrawID '
                      '(indirect draws of GPU-culled objects: buildings, rocks, walls, trees); Paldea Native ships it from 1.01 on',
+    's2-ampere': 'the live tools with a Program.cs for Switch 2 (Ampere, arch sm86) programs: jobs may carry arch / nvn2_cs / stage_memory / stage_input_words, '
+                 'c1 size answered, the drawp and 128-lane subgroup answers of pre-fmz-drawp-sg, the softfloat64 retry falls back to DebugMode; '
+                 'not shipped yet, no profile uses it (Z-A Switch 2 work), so its files may still change',
 }
 
 
