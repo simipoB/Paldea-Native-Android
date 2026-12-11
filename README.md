@@ -3,7 +3,7 @@
 **Pokémon Scarlet and Violet (Switch, update 4.0.0) running natively on Android.** Not emulation: the game's own ARM64 code runs on the phone, and its graphics (NVN) run on Vulkan. Built on the engine of [Galar Native](https://github.com/simipoB/Galar-Native-Android) (Sword and Shield).
 
 > [!WARNING]
-> **Work in progress.** On a Galaxy S25+ (Adreno 830) Violet and Scarlet boot, and Violet plays its opening at about 30 fps: language, look and name selection, the academy application with its ID photo, and the 3D classroom scene. Gameplay past the opening has not been tested yet. The current release, **v0.96, is a pre-release**: it brings Scarlet and Violet up to the engine Galar Native and Arceus Native share (one engine, one version number), and **Scarlet and Violet have not been played on our test phone with it.** See [Known problems](#known-problems).
+> **1.1** is the current release: a new native Vulkan renderer. On a Galaxy S25+ (Adreno 830) Scarlet and Violet play at a locked 30 fps in the field, through battles and cutscenes. Other phones may differ. See [Known problems](#known-problems).
 
 > [!NOTE]
 > **No game files, code, shaders or keys are included.** You need your own dump (base game + update 4.0.0) and your console's `prod.keys`.
@@ -14,7 +14,7 @@
 2. Choose your **game files** (`.nsp` / `.xci`: base game, update 4.0.0, any DLC) and **keys**. Keys stay on the phone.
 3. **Set up the game.** Setup detects Scarlet or Violet from your files. One app runs both, each with its own setup, saves, settings and mods, its own name and icon on its home screen shortcut.
 
-- Official releases are signed with `SHA-256: a5f49b44b6181758d82504f3beb0851c92093f454c792b49688728130673a070`, the same key as Galar Native's and Arceus Native's. Any other build says "Unofficial build". An official update installs over the last one (v0.60 or v0.82) and keeps your setup and saves; v0.96 needs no new setup.
+- Official releases are signed with `SHA-256: a5f49b44b6181758d82504f3beb0851c92093f454c792b49688728130673a070`, the same key as Galar Native's and Arceus Native's. Any other build says "Unofficial build". An official update installs over the last one and keeps your setup and saves.
 - **Updates:** ☰ → About → Updates checks this repository's releases for a newer full release (never a pre-release) and installs it after you confirm. It only installs the official build signed with the key above. Turn off **Look for updates when the app starts** to stop the check.
 
 ## Requirements (expected)
@@ -47,13 +47,9 @@ Everything that is not game-specific comes from the same engine and app:
 
 ## Known problems
 
-- **Not played on our test phone** with v0.96: it was built and checked on a PC.
-- **Frame rate 60 and Dynamic** have not been played on a phone yet. If anything looks too fast, too slow or jumpy, go back to 30.
-- **No 3D render scale, widescreen camera or heat guard yet** (Widescreen only stretches the picture, like Fill).
-- **Rocks, walls, trees and building fronts may be invisible** on some phones; the fix needs a new setup and is not in this release.
-- **Mali:** with Arm's own driver, a new route should help where characters were missing (not confirmed). With PanVK, new textures can load slowly, and a black screen was reported with a test build.
-- **Xclipse 530:** about 20 to 27 fps, and the phone gets very hot.
-- **Snapdragon:** Faster rendering is now on by default; if the game misbehaves or closes at a loading screen, set ☰ → System → Faster rendering → Off.
+- **A few grass blades next to some rocks can look black.** The older engine shows it too; the cause isn't found yet.
+- **A blocky mosaic was once seen on lake water** after a battle. 1.1 has a fix for its likely cause, not yet confirmed.
+- **Tested on one phone** (Galaxy S25+, Adreno 830). Mali, Xclipse and PowerVR support is new: reports with a log help most.
 - Occasional short hitches during play.
 
 Full notes for each version are on the [releases page](https://github.com/simipoB/Paldea-Native-Android/releases).
