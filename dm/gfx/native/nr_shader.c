@@ -2,6 +2,7 @@
 #include "nr.h"
 #include "../../host/cpu_roles.h"   // (thread roles by the phone's cores)
 #include "dmsh_chain.h"
+#include "game_profile.h"   // (DM_GAME_ENG_SPV_FMZ: the FMZ step on by default for the game)
 #include "vk_quirks.h"   // (Q_PIPE_KEEP: nr_pso_evict)
 #include "vk_driver_open.h"   // (vkdrv_mark: the crash markers per driver kind)
 #include <stdatomic.h>
@@ -200,7 +201,7 @@ static int fctl_proven(void) {
 }
 static unsigned norm_mask(void) {
     static int v = -1;
-    if (__atomic_load_n(&v, __ATOMIC_ACQUIRE) < 0) { const char *e = getenv("DM_NR_SPV_NORM"); int m = e && *e ? (int)strtol(e, NULL, 0) : NORM_ALL;
+    if (__atomic_load_n(&v, __ATOMIC_ACQUIRE) < 0) { const char *e = getenv("DM_NR_SPV_NORM"); int m = e && *e ? (int)strtol(e, NULL, 0) : NORM_ALL | (DM_GAME_ENG_SPV_FMZ ? NORM_FMZ : 0);   // (engine quirk spv_fmz: a translator chain without FMZ, Scarlet / Violet)
         // DM_VK_FLOAT_CONTROLS=0 (the older engine's switch; safe_start.h level 5 after starts that crashed in the driver, or the player's): none asked for
         { const char *fe = getenv("DM_VK_FLOAT_CONTROLS"); if (fe && *fe && !atoi(fe) && N.fctl) { N.fctl = 0; NLOG("float controls: not asked for (DM_VK_FLOAT_CONTROLS=0%s)", getenv("DM_SAFE_START_LEVEL") ? ", a safe start" : ""); } }
         if ((m & (NORM_FCTL | NORM_NANSEL)) && !fctl_proven()) { N.fctl = 0; }
