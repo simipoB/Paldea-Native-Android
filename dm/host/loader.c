@@ -1387,6 +1387,7 @@ void load_modules(const char *dir, const char **names, int n) {
     t = now_ns(); for (int i = 0; i < g_nmod; i++) relocate(&g_mod[i]); tr = now_ns() - t;
     force_check();
     galar_ui_hook();   // (the Layout vtable is relocated data: written after relocation)
+    { extern void gr_relocated(void) __attribute__((weak)); if (gr_relocated) gr_relocated(); }   // (the game renderer's GOT redirects: relocated data too, gr_hooks.c)
     { void recomp_init(void); recomp_init(); }   // (DM_RECOMP: the recompiled library, its functions switched in; relocated data is final now)
     { void hlecount_seal(void); hlecount_seal(); }   // DM_HLECOUNT: relocation done, seal the counting stub pages as read-only executable
     if (getenv("DM_SYMCHECK")) LOG("DM_SYMCHECK: %lu symbol lookups at load time, hash and linear disagree %lu", g_symchk_n, g_symchk_bad);
