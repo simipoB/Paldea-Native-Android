@@ -24,4 +24,4 @@ What matters most is the **graphics chip (GPU)**, more than the phone's brand. T
 
 ## Your device isn't listed?
 
-The issue page is closed. If it doesn't play and you ask for help, for example in a community thread about Paldea Native, give your phone's name, its chip and GPU and the app version, and make a debug report (☰ → System → **Make a debug report**: a ZIP in `Download/`). The logs are also in `Documents/Paldea Native/Logs/`: after a crash, the `…-log-previous.txt` file is the run that crashed.
+If it doesn't play, [open an issue](https://github.com/simipoB/Paldea-Native-Android/issues): give your phone's name, its chip and GPU and the app version, and make a debug report (☰ → System → **Make a debug report**: a ZIP in `Download/`). The logs are also in `Documents/Paldea Native/Logs/`: after a crash, the `…-log-previous.txt` file is the run that crashed.
