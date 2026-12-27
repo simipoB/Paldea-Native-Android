@@ -906,3 +906,8 @@ Driver %s installed, but not used: %s. The phone's own driver stays.	ドライ�
 A driver package did not work on this phone and was switched off, so the phone's own driver is used:	ドライバーパッケージがこの端末で動作しなかったためオフにし、端末標準のドライバーを使っています:
 %s is not built for this phone's processor (64-bit ARM)	%s はこの端末のプロセッサー（64 ビット ARM）向けにビルドされていません
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	このModは独自のコードを追加します。このようなMod（例：Pokémon Compass）は新しいゲームが必要な場合があります。Modなしで作ったセーブは、Modがオンの間は読み込めないことがあります。セーブは変更されません。Modをオフにすれば、またそのセーブで遊べます。
+Record a bug	不具合を記録
+For anything that looks, runs or sounds wrong: go to where it shows, tap here and keep playing. Ten seconds are written down (frame times, the engine's log, three pictures and one whole frame), then a debug report is made with them. No game files or saves.	表示・動作・音がおかしいときに：問題が出る場所でここをタップし、そのまま遊び続けてください。10秒間（フレーム時間、エンジンのログ、画像3枚、1フレーム全体）を記録し、それを含むデバッグレポートを作成します。ゲームのファイルやセーブは含まれません。
+The game is not drawing yet: start the recording while you play.	ゲームの画面がまだ表示されていません。プレイ中に記録を始めてください。
+Recording 10 seconds in a moment: keep playing where the problem shows.	まもなく10秒間記録します。問題が出る場所で遊び続けてください。
+The recording stopped early: %s	記録が途中で止まりました：%s

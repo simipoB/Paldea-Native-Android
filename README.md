@@ -144,7 +144,9 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (Adreno, Mali, Xclipse, PowerVR).
 
-The issue page is closed, so ask for help elsewhere, for example in a community thread about Paldea Native. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
+**Best way:** go to where the problem shows, open ☰ → System → **Record a bug** and keep playing for ten seconds. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
+
+If you cannot do that, open an issue by hand. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
 
 - **Easiest:** ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonViolet-debug-report.zip` or `PokemonScarlet-…`) and shows where it saved it. No game files or saves are included.
 - Or attach the log yourself from `Documents/Paldea Native/Logs/`. After a crash, attach the `…-log-previous.txt` file (the run before). If the Documents folder can't be written, logs go to `Download/`.

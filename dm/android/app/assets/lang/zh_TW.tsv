@@ -826,3 +826,8 @@ Driver %s installed, but not used: %s. The phone's own driver stays.	驅動程�
 A driver package did not work on this phone and was switched off, so the phone's own driver is used:	某個驅動程式套件在這支手機上無法使用，已關閉，現使用原廠驅動程式：
 %s is not built for this phone's processor (64-bit ARM)	%s 不是為這支手機的處理器（64 位元 ARM）建置的
 This mod adds its own code. Mods like this (Pokémon Compass, for example) may need a new game: a save made without the mod may not load while it is on. Your save is not changed: turn the mod off to play it again.	此模組會加入自己的程式碼。這類模組（例如 Pokémon Compass）可能需要新遊戲：在開啟模組時，未使用該模組的存檔可能無法讀取。你的存檔不會被更改：關閉模組即可繼續玩原本的存檔。
+Record a bug	記錄問題
+For anything that looks, runs or sounds wrong: go to where it shows, tap here and keep playing. Ten seconds are written down (frame times, the engine's log, three pictures and one whole frame), then a debug report is made with them. No game files or saves.	畫面、執行或聲音不正常時：到出現問題的地方，點這裡，然後繼續玩。會記錄十秒（影格時間、引擎記錄檔、三張圖片和一整個影格），然後用這些內容產生除錯報告。不包含遊戲檔案或存檔。
+The game is not drawing yet: start the recording while you play.	遊戲還沒有畫面：請在遊玩時開始記錄。
+Recording 10 seconds in a moment: keep playing where the problem shows.	馬上開始記錄 10 秒：請在出現問題的地方繼續玩。
+The recording stopped early: %s	記錄提前停止：%s
