@@ -5,7 +5,7 @@
 **Pokémon Scarlet and Violet (Switch, update 4.0.0) running natively on Android.** This is not emulation. The game's own ARM64 code runs on the phone, and its graphics are drawn by a native Vulkan renderer. Paldea Native is built on the [Galar Native](https://github.com/simipoB/Galar-Native-Android) engine.
 
 > [!CAUTION]
-> **Issues are open again.** 1.1.14 adds **Record a bug** to the app: see [Reporting a problem](#reporting-a-problem). There is no promise of more updates.
+> **Issues are open again.** 1.1.14 adds a **BUG CAPTURE** button to the game: see [Reporting a problem](#reporting-a-problem). There is no promise of more updates.
 
 > [!NOTE]
 > **Version 1.1** is current: [download it](https://github.com/simipoB/Paldea-Native-Android/releases/latest). It adds a new native Vulkan renderer. On a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830), Scarlet and Violet hold a locked 30 fps in the field, in battles and in cutscenes. Other phones may behave differently: see [Compatibility](#compatibility).
@@ -144,7 +144,7 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (Adreno, Mali, Xclipse, PowerVR).
 
-**Best way:** go to where the problem shows, open ☰ → System → **Record a bug** and keep playing for ten seconds. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
+**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
 
 If you cannot do that, open an issue by hand. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
 
