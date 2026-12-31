@@ -215,7 +215,9 @@ VKQ_UNUSED static int quirk_default(int q, const gpu_id *g) {
     // BC textures on the CPU: PowerVR (above), and Arm's own Mali driver (2026-12-15, Xiaomi 14T Pro, Mali-G720 MC12 r44p1, Scarlet): the layer transcoded at
     //   0.3-0.6 MB/s, 1207 textures were left to their first draw, and the frame that converted them hung the GPU (fence not signalled, device lost: a black screen
     //   after the title on every start). The CPU converts ~4 MB/s on the upload worker there, 30 fps held. Not PanVK (arm_rel 0: it has BC)
-    case Q_BC_GPU_OFF: return g->vendor == VEN_IMG || g->arm_rel != 0;
+    // And Samsung's Xclipse: the converter's set-up hung or crashed its driver at the start (the driver check's bc-textures test "no answer for 20 s"; players' logs
+    //   "the driver crashed setting it up at an earlier start"). The fast encoders do the transcodes on the CPU there anyway, so nothing is lost
+    case Q_BC_GPU_OFF: return g->vendor == VEN_IMG || g->vendor == VEN_SAMSUNG || g->arm_rel != 0;
     case Q_GPU_TIME_OFF: return g->vendor == VEN_ARM || g->vendor == VEN_IMG;
     case Q_HOST_IMPORT_OFF: case Q_CLEAR_BY_PASS: return g->vendor == VEN_SAMSUNG;
     case Q_DMAHEAP: return g->vendor == VEN_ARM || g->vendor == VEN_SAMSUNG;

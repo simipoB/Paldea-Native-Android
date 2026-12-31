@@ -186,7 +186,17 @@ static void init_dev(void) {
     dext[nde++] = "VK_KHR_swapchain";
     if ((N.dtiming = has_ext(ep, ne, "VK_GOOGLE_display_timing"))) dext[nde++] = "VK_GOOGLE_display_timing";
 #endif
-    if ((N.host_import = has_ext(ep, ne, "VK_EXT_external_memory_host") && !getenv("DM_NR_NO_HOST_IMPORT"))) { dext[nde++] = "VK_EXT_external_memory_host"; if (N.props.apiVersion < VK_API_VERSION_1_1) dext[nde++] = "VK_KHR_external_memory"; }
+    // The game's pools imported as host memory: not on Samsung's Xclipse (vk_quirks.h Q_HOST_IMPORT_OFF, the older engine's rule since #39, which the native renderer
+    //   never applied): the import pins every pool for every submission, and that driver refuses it a few frames into play (vkQueueSubmit
+    //   VK_ERROR_OUT_OF_HOST_MEMORY, then a submission that never finishes: Arceus #199, Xclipse 940, 656 MB of pools imported at frame 10; Galar #463 #470 end the
+    //   same way on that GPU). The Xclipse 530 / 540 list no import and play on the fd routes. DM_VK_HOST_IMPORT=1 forces it, DM_NR_NO_HOST_IMPORT=1 turns it off anywhere
+    int himp = has_ext(ep, ne, "VK_EXT_external_memory_host") && !getenv("DM_NR_NO_HOST_IMPORT");
+    if (himp && nr_q(Q_HOST_IMPORT_OFF)) {
+        const char *e = getenv("DM_VK_HOST_IMPORT"); int force = e && atoi(e) == 1;
+        nr_qnote(Q_HOST_IMPORT_OFF, !force, e != NULL);
+        if (!force) { himp = 0; NLOG("memory pools: host import off (Samsung Xclipse, #39, Arceus #199): the fd routes back the pools (DM_VK_HOST_IMPORT=1 forces it)"); }
+    }
+    if ((N.host_import = himp)) { dext[nde++] = "VK_EXT_external_memory_host"; if (N.props.apiVersion < VK_API_VERSION_1_1) dext[nde++] = "VK_KHR_external_memory"; }
     int drawp_ext = N.props.apiVersion < VK_API_VERSION_1_1 && has_ext(ep, ne, "VK_KHR_shader_draw_parameters"); if (drawp_ext) dext[nde++] = "VK_KHR_shader_draw_parameters";
     if ((N.clip_control = has_ext(ep, ne, "VK_EXT_depth_clip_control"))) dext[nde++] = "VK_EXT_depth_clip_control";
     if ((N.u8_index = has_ext(ep, ne, "VK_EXT_index_type_uint8"))) dext[nde++] = "VK_EXT_index_type_uint8";
@@ -334,6 +344,8 @@ static void bc_layer_setup(void) {
     if (N.props.apiVersion < VK_API_VERSION_1_1) { NLOG("BC layer: not on Vulkan 1.0: BC textures converted on the CPU"); return; }
     // Arm's own Mali driver: on the CPU unless DM_NR_BC_GPU=1 (vk_quirks.h Q_BC_GPU_OFF: the layer's transcode ran at 0.3-0.6 MB/s on a Mali-G720 r44p1, and the frame
     //   converting the textures left to their first draw hung the GPU: device lost, a black screen after Scarlet's title)
+    // Nor on Samsung's Xclipse (nor PowerVR): setting it up hung or crashed that driver at the start (the same quirk)
+    if (nr_q(Q_BC_GPU_OFF) && !nr_arm_own_driver() && !(e && !strcmp(e, "1")) && !(ve && atoi(ve) > 0)) { NLOG("BC layer: off on this driver: BC textures converted on the CPU (DM_NR_BC_GPU=1 turns it on)"); return; }
     if (nr_arm_own_driver() && !(e && !strcmp(e, "1"))) { NLOG("BC layer: off on Arm's own Mali driver: BC textures converted on the CPU (DM_NR_BC_GPU=1 turns it on)"); return; }
     char mk[1200] = ""; const char *pc = getenv("DM_VK_PCACHE"); const char *sl = pc ? strrchr(pc, '/') : NULL;
     { char b[64]; if (sl) snprintf(mk, sizeof mk, "%.*s/%s.mark", (int)(sl - pc), pc, vkdrv_mark(b, sizeof b, "nr_bc_gpu_setup")); }   // (one per driver kind: vk_driver_open.h)
