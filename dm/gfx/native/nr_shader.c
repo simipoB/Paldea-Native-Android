@@ -113,13 +113,34 @@ static int spv_get_(const uint8_t key[8], const char *hex, uint32_t **spv, size_
 #include "nr_spv_light.h"
 #include "nr_spv_pcf.h"
 #include "nr_spv_alpha.h"
+#include "nr_spv_lut.h"
+#include "nr_spv_lanes.h"
 static int light_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_LIGHT_SHADERS"); v = e && *e == '1'; } return v; }
+// Compute shaders that count in groups of 32 threads (nr_spv_lanes.h: the culling step behind flashing trees and missing fences; DM_NR_LANES=0: the game's)
+static void one_lane(const char *hex, uint32_t **code, size_t *ns) {
+    if (!spv_lanes_is(*code, *ns / 4)) return;
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_LANES"); on = !(e && !strcmp(e, "0")); }
+    if (!on) { NLOG("shader %s: counts in groups of 32 threads, left so (DM_NR_LANES=0)", hex); return; }
+    const char *why; size_t nw; uint32_t *c = spv_one_lane(*code, *ns / 4, &nw, &why);
+    if (c) { free(*code); *code = c; *ns = nw * 4; NLOG("shader %s: counts thread by thread, whatever the GPU's group size (trees and fences that flash; DM_NR_LANES=0: the game's)", hex); }
+    else NLOG("[RED] shader %s: counts in groups of 32 threads and was not rewritten (%s): the game's", hex, why);
+}
+// Scarlet / Violet's black sun: the final picture reads past the end of its colour table (nr_spv_lut.h; DM_PAL_SUN=0: the game's). Here, before the rewrite cache: its entries go by the code
+//   that goes in, so what an older version of the app kept for these shaders is not used
+static void sun_lut(const char *hex, uint32_t **code, size_t *ns) {
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_PAL_SUN"); on = DM_GAME_ENG_SPV_FMZ && !(e && *e == '0'); }
+    if (!on || !spv_lut_final(hex)) return;
+    size_t nw; uint32_t *c = spv_lut_end(*code, *ns / 4, &nw);
+    if (c) { free(*code); *code = c; *ns = nw * 4; NLOG("shader %s: the final picture: its colour table ends at the last layer (DM_PAL_SUN=0: the game's)", hex); }
+    else NLOG("[RED] shader %s: not as expected, its colour table's end is not limited", hex);
+}
 static int spv_get(const uint8_t key[8], const char *hex, uint32_t **spv, size_t *ns, char **vkr, size_t *nr) {
     if (!spv_get_(key, hex, spv, ns, vkr, nr)) return 0;
     const char *d = getenv("DM_SPV_MOBILE");
     if (d && *d) { char p[1200]; snprintf(p, sizeof p, "%s/%s.spv", d, hex); size_t mn = 0; uint32_t *m = file_read(p, &mn);
         if (m && mn >= 20 && m[0] == 0x07230203u) { free(*spv); *spv = m; *ns = mn; NLOG("shader %s: the version in %s", hex, p); return 1; }
         free(m); }
+    one_lane(hex, spv, ns); sun_lut(hex, spv, ns);
     if (!light_on()) return 1;
     const spv_light *l = spv_light_find(hex, nr_chain_for_program()); const char *why;
     if (l) { if (spv_light_apply(*spv, *ns / 4, l, &why)) NLOG("shader %s: lighter (%s)", hex, l->what);
