@@ -743,6 +743,8 @@ VkImageView nr_view_get(nr_img *x, VkImageViewType vt, VkFormat fmt, uint32_t lv
     if (swz) { ci.components.r = SW[swz[0] < 6 ? swz[0] : 2]; ci.components.g = SW[swz[1] < 6 ? swz[1] : 3]; ci.components.b = SW[swz[2] < 6 ? swz[2] : 4]; ci.components.a = SW[swz[3] < 6 ? swz[3] : 5]; }
     VkImageViewUsageCreateInfo vu = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO };
     if (fmt != x->fmt && (vu.usage = view_usage_own(x, fmt))) ci.pNext = &vu;   // a reinterpreting view gets only the usages its own format supports
+    VkImageViewASTCDecodeModeEXT ad = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_ASTC_DECODE_MODE_EXT, .pNext = ci.pNext, .decodeMode = VK_FORMAT_R8G8B8A8_UNORM };
+    if (N.astc8 && fmt >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && fmt <= VK_FORMAT_ASTC_12x12_UNORM_BLOCK && (fmt & 1)) ci.pNext = &ad;   // (nr_core.c: linear LDR ones, the odd numbers; sRGB ones are 8 bits anyway)
     VkImageView v = VK_NULL_HANDLE; VkResult r = nrv.vkCreateImageView(N.dev, &ci, NULL, &v);
     if (r) { NRED_ONCE(23, "image view (type %d, format %d on an image of format %d) not made (%d)", vt, fmt, x->fmt, r); v = VK_NULL_HANDLE; }
     x->views = realloc(x->views, (x->nviews + 1) * sizeof *x->views); memcpy(x->views[x->nviews].key, key, sizeof key); x->views[x->nviews].v = v; x->nviews++;

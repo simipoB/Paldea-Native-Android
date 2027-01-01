@@ -350,8 +350,10 @@ static int res_tid_gr(gr_vk_cb *c, const gr_bindings *B, int st, const spv_res *
 //   12-08: on by default on Arm's Mali (DM_GR_HOIST=0 off there; =1 on any GPU): the Mali cost model (dm/gfx/tools/mali_model.py, last of 4 repeated golden frames,
 //   G615 class) puts it at Arceus field 37.4 -> 23.4 ms (12 of its passes were split by a particle dispatch between effect draws, each a store and load of
 //   2560x1440 targets), Scarlet field3 13.0 -> 10.4, Shield route4 10.9 -> 10.0; pictures identical. Adreno stays opt-in (the secondary's CPU cost)
-static int hoist_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GR_HOIST"); v = (e && *e ? atoi(e) > 0 : N.props.vendorID == 0x13B5) && gr_vk_inline();
-    if (v) NLOG("[gr] tile: dispatches recorded before the pass they split (DM_GR_HOIST%s)", e && *e ? "" : ": default on Arm's Mali"); } return v; }
+//   12-31: also on the PowerVR phones whose driver lists a load / store op NONE extension (Tensor G5 and later): a tile GPU too, whose maker's guide asks for as few loads and
+//   stores as can be. No figure measured there. A BXM does not list it and stays as it was
+static int hoist_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GR_HOIST"); int pvr = N.props.vendorID == 0x1010 && N.none_ext; v = (e && *e ? atoi(e) > 0 : N.props.vendorID == 0x13B5 || pvr) && gr_vk_inline();
+    if (v) NLOG("[gr] tile: dispatches recorded before the pass they split (DM_GR_HOIST%s)", e && *e ? "" : pvr ? ": default on this PowerVR, 0 off" : ": default on Arm's Mali"); } return v; }
 enum { HR_N = 1024 };
 static void vr_reset(void);   // (DM_GR_VWAR_RANGE, below: the open pass's reads, cleared as a pass begins)
 static struct { uint64_t a, b; } HR[HR_N]; static int g_nhr;

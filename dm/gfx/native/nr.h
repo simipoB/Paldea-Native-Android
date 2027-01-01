@@ -93,6 +93,7 @@ typedef struct {
     int out_layer;            // vertex shaders may write gl_Layer (Vulkan 1.2 shaderOutputLayer + shaderOutputViewportIndex): gr_vk.c DM_GR_LAYERED
     int u8_index;             // VK_EXT_index_type_uint8
     int custom_border;        // VK_EXT_custom_border_color
+    int astc8;                // VK_EXT_astc_decode_mode: ASTC in linear formats decoded to 8 bits a channel (nr_tex.c nr_view_get; DM_NR_ASTC_RGBA8)
     int divisor;              // VK_EXT_vertex_attribute_divisor
     uint32_t maxpush;         // VK_KHR_push_descriptor: a program with at most this many descriptors has them pushed into the command buffer, no set (0: none; DM_NR_PUSH=0)
     int dynren;               // dynamic rendering (Vulkan 1.3 or VK_KHR_dynamic_rendering, feature on); without it (Vulkan 1.0-1.2 GPUs) every pass is a render pass (nr_rp.c)
@@ -100,6 +101,7 @@ typedef struct {
     int fctl;                 // shaders may ask for SignedZeroInfNanPreserve on 32-bit floats (Vulkan 1.2, or VK_KHR_shader_float_controls enabled): nr_shader.c spv_norm
     int imageless;            // Vulkan 1.2 imagelessFramebuffer: render passes in place of dynamic rendering can be used (nr_rp.c)
     int store_none;           // VK_ATTACHMENT_STORE_OP_NONE: 1 Vulkan 1.3 or VK_KHR / VK_EXT_load_store_op_none (both pass kinds), 2 VK_QCOM_render_pass_store_ops only (render passes only), 0 none
+    int none_ext;             // VK_KHR / VK_EXT_load_store_op_none is listed, used or not: tells the newer PowerVRs (Tensor G5 and later; gr_vk.c hoist_on)
     int has_bc, aniso, dual_src, logic_op, depth_clamp, nonsolid, ind_blend, geom, tess;
     int origin_ll, depth_zero, tex_pool_n;   // NVN window origin (1 lower left), depth mode (1 near = 0), texture pool size
     VkBuffer zero_buf;        // 64 KB of zeros: unbound buffers and vertex attributes read 0, as on the Switch
