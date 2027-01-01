@@ -25,6 +25,10 @@ void dm_boot_device_up(void) {
 }
 static const char *volatile g_step = "start";   // (the step a crash happened in)
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+#ifndef DM_PORT_LUMIOSE   // (a tree whose profiles do not know Legends Z-A)
+#define DM_PORT_LUMIOSE 0
+#define PORT_LUMIOSE PORT_GALAR
+#endif
 #define DEC(k, fmt, ...) printf("DECISION %-22s " fmt "\n", k, __VA_ARGS__)
 
 // ---- the rest of the host, stubbed (none of it is reached by device set-up, samplers, pools or a fill) ----
@@ -416,7 +420,7 @@ static void quirk_checks(void) {
           "PowerVR and Arm's own Mali driver: BC converted on the CPU (PowerVR decoded); no GPU timestamps on Mali and PowerVR (every game)");
     // the game, from its profile (game.tsv port / engine_quirks → DM_PORT_* / DM_GAME_ENG_*), and the rules that read it, as 6e0e1dd's sites had them for this game
     //   (background pipelines as beta-exit's since f09e58f: every GPU unless async_pso_off)
-    CHECK(g->port == (DM_PORT_ARCEUS ? PORT_ARCEUS : DM_PORT_PALDEA ? PORT_PALDEA : PORT_GALAR), "gpu_id: port %d, the profile's %s", g->port, DM_PORT_ARCEUS ? "arceus" : DM_PORT_PALDEA ? "paldea" : "galar");
+    CHECK(g->port == (DM_PORT_ARCEUS ? PORT_ARCEUS : DM_PORT_PALDEA ? PORT_PALDEA : DM_PORT_LUMIOSE ? PORT_LUMIOSE : PORT_GALAR), "gpu_id: port %d, the profile's %s", g->port, DM_PORT_ARCEUS ? "arceus" : DM_PORT_PALDEA ? "paldea" : DM_PORT_LUMIOSE ? "lumiose" : "galar");
     CHECK(!!(g->eng & ENG_QC11_NO_EDS) == !!DM_GAME_ENG_QC11_NO_EDS && !!(g->eng & ENG_ASYNC_PSO_OFF) == !!DM_GAME_ENG_ASYNC_PSO_OFF
           && !!(g->eng & ENG_DRIVER_SELFTESTS) == !!DM_GAME_ENG_DRIVER_SELFTESTS && !!(g->eng & ENG_NVN_ASYNC_NEVER) == !!DM_GAME_ENG_NVN_ASYNC_NEVER
           && !!(g->eng & ENG_MALI_LIT_STANDIN) == !!DM_GAME_ENG_MALI_LIT_STANDIN, "gpu_id: engine_quirks bits %#x, not the profile's", g->eng);
