@@ -35,7 +35,7 @@ extern int nvn_g_log;   // DM_NVN_LOG (hle_nvn.c nvn_init_slots)
 // Boolean parameters: Switch callers do not extend them, only look at the low 8 bits
 #define B(x) ((x) & 0xff)
 
-// The NVN call a thread is in (fable-loads.md I2, the load's wait profile in android_main.c): see hle_nvn.c nvn_where_enter
+// The NVN call a thread is in (loads notes I2, the load's wait profile in android_main.c): see hle_nvn.c nvn_where_enter
 #ifdef __linux__
 const char *nvn_where_enter(const char *nm);
 void nvn_where_leave(const char **prev);

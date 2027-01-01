@@ -20,13 +20,14 @@ static void nrf_key(char *k, size_t n) {
     const char *drv = getenv("DM_VK_DRIVER"), *ver = getenv("DM_APP_VERSION");
     snprintf(k, n, "%s|%s", drv && *drv ? drv : "stock", ver ? ver : "?");
 }
-static int nrf_count(const char *files, int *other) {   // the starts counted for this driver and version; *other: the file was for another one
-    char p[1200], line[64] = "", had[512] = "", key[512]; snprintf(p, sizeof p, "%s/nr_lost", files); nrf_key(key, sizeof key); *other = 0;
+static int nrf_count_in(const char *files, const char *name, int *other) {   // the starts counted for this driver and version; *other: the file was for another one
+    char p[1200], line[64] = "", had[512] = "", key[512]; snprintf(p, sizeof p, "%s/%s", files, name); nrf_key(key, sizeof key); *other = 0;
     FILE *f = fopen(p, "r"); if (!f) return 0;
     int n = 0; if (fgets(line, sizeof line, f)) n = atoi(line); if (fgets(had, sizeof had, f)) had[strcspn(had, "\r\n")] = 0; fclose(f);
     if (strcmp(had, key)) { *other = 1; return 0; }
     return n < 0 ? 0 : n;
 }
+static int nrf_count(const char *files, int *other) { return nrf_count_in(files, "nr_lost", other); }   // (the lost GPUs)
 // Which GPUs the count is for, by the name in gpu.txt (boot_guard_main), on the phone's own driver only. PowerVR and Xclipse since 12-31: such a phone started the same way
 //   for ever, and a player on an Xclipse 940 had to find the older engine by hand (Paldea #50). What is Mali's alone stays Mali's: the older engine's Vulkan 1.1 floor
 //   (nr_fallback, #438). Not an Adreno. The old rule on the others: DM_RENDERER=native in env.txt
@@ -52,9 +53,9 @@ static void nrf_own(void) { const char *rr = getenv("DM_RENDERER"); g_nrf_own = 
 #define NRF_TOLD 1
 static void nr_fallback_told(const char *files, int crashed, char *out, size_t n) {   // (crashed 2: on the dma-buf heap, nr_fallback_heap)
     if (crashed == 2) { snprintf(out, n, "The new renderer closed the game on this phone's GPU driver (%s), so the older engine is used from now on. An update or DM_RENDERER=native in env.txt brings the new renderer back.", nrf_gpu(files)); return; }
-    snprintf(out, n, crashed ? "The new renderer crashed this phone's own GPU driver (%s) at two starts, so the older engine is used from now on. An update%s or DM_RENDERER=native in env.txt brings the new renderer back."
-                             : "The new renderer lost the GPU twice on this phone's own driver (%s), so the older engine is used from now on. An update%s or DM_RENDERER=native in env.txt brings the new renderer back.",
-             nrf_gpu(files), nrf_family(files) == NRF_MALI ? ", a driver package" : "");
+    int mali = nrf_family(files) == NRF_MALI; const char *pk = mali ? ", a driver package" : "";
+    if (crashed) snprintf(out, n, "The new renderer crashed this phone's own GPU driver (%s) at %s starts, so the older engine is used from now on. An update%s or DM_RENDERER=native in env.txt brings the new renderer back.", nrf_gpu(files), mali ? "two" : "three", pk);
+    else snprintf(out, n, "The new renderer lost the GPU twice on this phone's own driver (%s), so the older engine is used from now on. An update%s or DM_RENDERER=native in env.txt brings the new renderer back.", nrf_gpu(files), pk);
 }
 static int nr_fallback_lost(const char *files) {
 #ifdef DM_NATIVE_ONLY
@@ -97,6 +98,18 @@ static int nr_fallback_scale(const char *files) {   // at start, after env.txt: 
 //   leaves that pipeline out next time (or makes it in a plainer form, not on Mali: nr_badpipe.h), but Arm's compiler can crash on the next one at the next start (Arceus
 //   #192, Mali-G925 r49p1; #187 / #190 / #193), so such a start also counts as a lost GPU: from the second one on, the older engine. Called at start, before nr_fallback.
 //   Returns 1 when this made the switch
+// On a PowerVR or Xclipse the pipeline gets its plainer forms first (nr_badpipe.h: after one crash without the float rules, after two also without the driver's optimizer), and only
+//   a third crash, where it would be left out and what it draws be missing, brings the older engine, which draws it. So these are counted apart from the lost GPUs, in
+//   <files>/nr_ccrash. In one count with them the older engine came at the second, and the last form was never tried
+#define NRF_CC_AT 3
+static int nrf_ccrash(const char *files) {
+    int other, n = nrf_count_in(files, "nr_ccrash", &other) + 1, now = n >= NRF_CC_AT; char p[1200], key[512]; nrf_key(key, sizeof key); nrf_own();
+    fprintf(stderr, "boot: the last run crashed in the GPU driver's shader compiler while the native renderer made a pipeline (%s; %d start%s so far%s)\n", nrf_gpu(files), n, n == 1 ? "" : "s",
+            !now ? "; that pipeline is made in a plainer form now, at 3 the older engine takes over" : g_nrf_own ? "; DM_RENDERER in env.txt keeps the engine" : ": the older engine from now on");
+    snprintf(p, sizeof p, "%s/nr_ccrash", files); if (now) { unlink(p); snprintf(p, sizeof p, "%s/nr_lost", files); }   // (the switch is the lost GPUs': nr_fallback reads it there)
+    FILE *f = fopen(p, "w"); if (!f) return 0; fprintf(f, "%d\n%s\n", now ? NRF_AT : n, key); fclose(f);
+    return now && !g_nrf_own;
+}
 static int nr_fallback_compiler(const char *files) {
     char p[1200]; snprintf(p, sizeof p, "%s/nr_compiler_crash", files);
     if (access(p, F_OK)) return 0;
@@ -105,6 +118,7 @@ static int nr_fallback_compiler(const char *files) {
     return 0;
 #endif
     if (!nrf_applies(files) || nrf_s2()) return 0;
+    if (nrf_family(files) != NRF_MALI) return nrf_ccrash(files);
     fprintf(stderr, "boot: the last run crashed in the GPU driver's shader compiler while the native renderer made a pipeline: counted with lost GPUs\n");
     nrf_own(); return nr_fallback_lost(files);
 }
@@ -121,8 +135,10 @@ static void nr_fallback_heap_crash(void) { if (g_nrf_heap >= 0) (void)!write(g_n
 static void nr_fallback_good(const char *files) {
     if (g_nrf_heap >= 0) { int fd = g_nrf_heap; char p[1200]; g_nrf_heap = -1; close(fd); snprintf(p, sizeof p, "%s/nr_heap2", files); unlink(p);
         fprintf(stderr, "boot: 10 min of play with the game's memory from the dma-buf heap: a crash from here on does not count against it\n"); }
-    int other, n = nrf_count(files, &other); if (n <= 0 || n >= NRF_AT) return;
-    char p[1200]; snprintf(p, sizeof p, "%s/nr_lost", files); unlink(p);
+    int other, n; char p[1200]; if (nrf_count_in(files, "nr_ccrash", &other) > 0) { snprintf(p, sizeof p, "%s/nr_ccrash", files); unlink(p);
+        fprintf(stderr, "boot: 10 min of play without a crash in the GPU driver's shader compiler: their count starts over\n"); }
+    n = nrf_count(files, &other); if (n <= 0 || n >= NRF_AT) return;
+    snprintf(p, sizeof p, "%s/nr_lost", files); unlink(p);
     fprintf(stderr, "boot: 10 min of play without a lost GPU: the native renderer's count starts over\n");
 }
 // The native renderer found no way to give the GPU the game's memory pools (nr_core.c nr_pool_add: no host-pointer import, and the driver's exported memory

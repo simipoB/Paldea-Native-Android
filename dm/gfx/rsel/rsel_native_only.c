@@ -49,9 +49,9 @@ void mtl_alias_drop_pool(const void *pool) { if (nr_alias_drop_pool) nr_alias_dr
 void nr_alloc_stats(uint64_t *a, uint64_t *b, int *n) __attribute__((weak));
 void mtl_alloc_stats(uint64_t *a, uint64_t *b, int *n) { if (nr_alloc_stats) nr_alloc_stats(a, b, n); }
 void nr_args_stats(uint64_t *enc, uint64_t *reuse) __attribute__((weak));
-void mtl_args_stats(uint64_t *enc, uint64_t *reuse) { if (nr_args_stats) nr_args_stats(enc, reuse); }
+void mtl_args_stats(uint64_t *enc, uint64_t *reuse) { *enc = *reuse = 0; if (nr_args_stats) nr_args_stats(enc, reuse); }
 void nr_bw(uint64_t *load, uint64_t *store, uint64_t *full) __attribute__((weak));
-void mtl_bw(uint64_t *load, uint64_t *store, uint64_t *full) { if (nr_bw) nr_bw(load, store, full); }
+void mtl_bw(uint64_t *load, uint64_t *store, uint64_t *full) { *load = *store = *full = 0; if (nr_bw) nr_bw(load, store, full); }
 void nr_create_ns(uint64_t *lib, uint64_t *pso) __attribute__((weak));
 void mtl_create_ns(uint64_t *lib, uint64_t *pso) { if (nr_create_ns) nr_create_ns(lib, pso); }
 void nr_create_stats(uint64_t *lib, uint64_t *pso) __attribute__((weak));
@@ -121,7 +121,7 @@ void mtl_set_tex_pool_n(int n) { if (nr_set_tex_pool_n) nr_set_tex_pool_n(n); }
 void nr_shader_seen(const uint8_t key[8], const void *control, const void *code, uint32_t ncode) __attribute__((weak));
 void mtl_shader_seen(const uint8_t key[8], const void *control, const void *code, uint32_t ncode) { if (nr_shader_seen) nr_shader_seen(key, control, code, ncode); }
 void nr_stats(uint64_t *passes, uint64_t *draws) __attribute__((weak));
-void mtl_stats(uint64_t *passes, uint64_t *draws) { if (nr_stats) nr_stats(passes, draws); }
+void mtl_stats(uint64_t *passes, uint64_t *draws) { *passes = *draws = 0; if (nr_stats) nr_stats(passes, draws); }
 void nr_sub_begin(void) __attribute__((weak));
 void mtl_sub_begin(void) { if (nr_sub_begin) nr_sub_begin(); }
 uint64_t nr_sub_commit(void) __attribute__((weak));
@@ -149,7 +149,7 @@ uint64_t mtl_upload_gpu_ns_take(void) { if (nr_upload_gpu_ns_take) return nr_upl
 uint64_t nr_upload_ns_take(void) __attribute__((weak));
 uint64_t mtl_upload_ns_take(void) { if (nr_upload_ns_take) return nr_upload_ns_take(); { uint64_t z; memset(&z, 0, sizeof z); return z; } }
 void nr_use_stats(uint64_t *call, uint64_t *skip) __attribute__((weak));
-void mtl_use_stats(uint64_t *call, uint64_t *skip) { if (nr_use_stats) nr_use_stats(call, skip); }
+void mtl_use_stats(uint64_t *call, uint64_t *skip) { *call = *skip = 0; if (nr_use_stats) nr_use_stats(call, skip); }
 int nr_wait(uint64_t fence, uint64_t timeout_ns) __attribute__((weak));
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) { if (nr_wait) return nr_wait(fence, timeout_ns); { int z; memset(&z, 0, sizeof z); return z; } }
 void nr_xv_window_tex(uint64_t serial) __attribute__((weak));

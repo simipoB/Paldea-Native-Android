@@ -1,8 +1,8 @@
 #!/bin/bash
 # crowdtest.sh <tag> <env lines...>: restart Sword with these env lines (on top of the base), go through the name entry to the stadium, record the crowd, count flicker
 export MSYS_NO_PATHCONV=1
-A="/c/Users/daniel/AppData/Local/Android/Sdk/platform-tools/adb.exe -s 10.0.0.178:5555"; R=/sdcard/Android/data/com.nxnative.pokemonshield/files/0100ABF008968000
-SC=$(cygpath -m /c/Users/daniel/AppData/Local/Temp/claude/c--Users-daniel-PKShield-Android/26aa72e2-84b8-4dc8-a80a-4c8cf916ead8/scratchpad)
+A="${ADB:-adb}"; R=/sdcard/Android/data/com.nxnative.pokemonshield/files/0100ABF008968000
+SC=${SC:-$HOME/crowd-shots}
 tag=$1; shift
 $A shell "am force-stop com.nxnative.pokemonshield; printf 'DM_VK_BC_TRANSCODE=off\nDM_SCALER=sgsr\nDM_BUILD_SIGNER=official\nDM_VK_SPLIT=0\n' > $R/env.txt"
 for e in "$@"; do $A shell "echo $e >> $R/env.txt"; done

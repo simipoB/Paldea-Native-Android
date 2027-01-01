@@ -134,7 +134,7 @@ int main(void) {
     //   What it showed (2026-11-24): the game on the display's grid locks the hand-over's phase against the vsync for good, where the drift used to sweep it:
     //   a good phase stays good, a bad one stays bad (GPU 22 ms, latch 8: 4.8 % uneven before, 8.9 % with a window of 148 of 300), so it is not the default.
     //   The snapped times on the game's grid are never worse and help wherever the frame fits its lead; where it does not (GPU + latch over the interval) no
-    //   asked time within the lead mailbox allows helps (fable-final G4 / M1). Now must be: no more uneven than before (+ 0.25 points), no longer burst (+ 2)
+    //   asked time within the lead mailbox allows helps (pacing notes G4 / M1). Now must be: no more uneven than before (+ 0.25 points), no longer burst (+ 2)
     const scen G[] = {
         { "59.93 Hz, GPU 18, latch 8 ms",  16.686, 18.4, 3, 7, 5, 8.0, 16.686, 0, 0, 0, 0, 0, 33.3333 },
         { "59.93 Hz, GPU 22, latch 8 ms",  16.686, 22.0, 3, 7, 5, 8.0, 16.686, 0, 0, 0, 0, 0, 33.3333 },

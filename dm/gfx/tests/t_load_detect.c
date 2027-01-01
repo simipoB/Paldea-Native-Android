@@ -1,4 +1,4 @@
-// The load detector (nvn/load_detect.h) on (reads, draws) sequences shaped like the players' logs (fable-loads.md section 0 / L1): Arceus #98's open-world
+// The load detector (nvn/load_detect.h) on (reads, draws) sequences shaped like the players' logs (loads notes section 0 / L1): Arceus #98's open-world
 //   streaming (430-530 draws a frame, 19 MB in bursts over 12 s: the old reads-only rule called it a 12 s load) must not fire; #112's title-to-world load
 //   (20-40 draws a frame, about 250 MB in 10 s at about 45 fps) must, and must end at the first full frame. The per-frame numbers are synthetic: the logs keep
 //   10 s summaries, not every frame. Plus a menu, a frozen picture and the quiet end. Plain C:  cc -O1 -Wall -I../nvn -o t_load_detect t_load_detect.c && ./t_load_detect

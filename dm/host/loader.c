@@ -131,7 +131,7 @@ module_t *module_of(const void *p) {
     }
     return NULL;
 }
-// For callers without dm.h (android_main.c's load profile, fable-loads.md I3 / I4): an address as "<module>+0x<offset>" (1) or not in a game module (0), and
+// For callers without dm.h (android_main.c's load profile, loads notes I3 / I4): an address as "<module>+0x<offset>" (1) or not in a game module (0), and
 //   module i's name and build id (0 past the last)
 int dm_addr_module(const void *p, char *out, size_t n) {
     module_t *m = module_of(p); if (!m) return 0;

@@ -120,7 +120,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 
 ## The older engine
 
-If the picture is wrong or the game crashes with the new renderer and nothing above helps, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. **Auto** goes back. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonviolet/files` (for Scarlet, in its `0100A3D008C5C000` folder there) and restart the game; remove the line to go back. Pokémon Scarlet, Switch 2 Edition has no older engine. The app also switches by itself on phones where the new renderer can't run, and on Mali, PowerVR and Xclipse after two starts in which the GPU stopped responding or its driver crashed on a shader. The next app update tries the new renderer again.
+If the picture is wrong or the game crashes with the new renderer and nothing above helps, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. **Auto** goes back. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonviolet/files` (for Scarlet, in its `0100A3D008C5C000` folder there) and restart the game; remove the line to go back. Pokémon Scarlet, Switch 2 Edition has no older engine. The app also switches by itself on phones where the new renderer can't run, and on Mali, PowerVR and Xclipse after two starts in which the GPU stopped responding, or after its driver crashed on shaders at two starts (Mali) or three (PowerVR, Xclipse). The next app update tries the new renderer again.
 
 ## If nothing helps
 

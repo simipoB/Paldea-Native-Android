@@ -520,7 +520,7 @@ static vtex *zt_image(VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usag
     x->w = w; x->h = h; x->d = 1; x->levels = 1; x->layers = 1; x->samples = 1; x->usage = usage; x->aspect = fmt_aspect(f); x->fixed_fmt = 1;   // (depth: not mutable, as tex_new)
     return x;
 }
-// The submission ring reused twice over (NSUB slots): without timeline semaphores each slot's fence is reset and used again (DM_VK_FENCE_REUSE, fable-cpu fix 4),
+// The submission ring reused twice over (NSUB slots): without timeline semaphores each slot's fence is reset and used again (DM_VK_FENCE_REUSE, cpu notes fix 4),
 //   which the validation layer judges (a fence reset while pending is an error); and sub_split's interval: none for a frame held whole where the profile says vk_split_held whole, else the profile's vk_split
 static void ring_work(void) {
     g_step = "submission ring"; uint64_t f = 0;

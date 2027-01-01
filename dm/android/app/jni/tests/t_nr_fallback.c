@@ -77,7 +77,7 @@ int main(void) {
     nr_fallback_lost(D);
     CHECK(nr_fallback_lost(D) == 1, "an Immortalis counts as a Mali");
 
-    // PowerVR and Xclipse the same (12-31): two starts that lost the GPU or crashed the compiler; Mali's extras (the Vulkan 1.1 floor, the 70 % resolution floor) are not for them
+    // PowerVR and Xclipse the same (12-31): two starts that lost the GPU, or three that crashed the compiler (counted apart: its plainer forms come first); Mali's extras (the Vulkan 1.1 floor, the 70 % resolution floor) are not for them
     static const char *const G[] = { "PowerVR D-Series DXT-48-1536 MC1", "PowerVR BXM-8-256", "Samsung Xclipse 940" };
     for (int i = 0; i < 3; i++) { char l[80], w[200]; snprintf(l, sizeof l, "%s\n", G[i]); put("nr_lost", NULL); put("gpu.txt", l); env("216", NULL, NULL); unsetenv("DM_VK_BASELINE");
 #define SAY(s) (snprintf(w, sizeof w, "%s: %s", G[i], s), w)
@@ -88,12 +88,18 @@ int main(void) {
         CHECK(is("DM_VK_BASELINE", NULL), SAY("... without Mali's Vulkan 1.1 floor (#438)"));
         env("216", NULL, "native"); CHECK(nr_fallback(D) == 0 && is("DM_RENDERER", "native"), SAY("a player's DM_RENDERER=native wins"));
         put("nr_lost", NULL); a = nr_fallback_lost(D); int b = nr_fallback_lost(D); CHECK(!a && !b && get("nr_lost") && !strcmp(get("nr_lost"), "2\nstock|216\n"), SAY("... and is told of no switch after two lost GPUs"));
-        put("nr_lost", "1\nstock|216\n"); put("nr_compiler_crash", "1\n"); CHECK(!nr_fallback_compiler(D) && !nr_fallback(D), SAY("... nor after two crashes of the compiler"));
+        put("nr_lost", NULL); put("nr_ccrash", "2\nstock|216\n"); put("nr_compiler_crash", "1\n"); CHECK(!nr_fallback_compiler(D) && !nr_fallback(D) && !get("nr_ccrash"), SAY("... nor after three crashes of the compiler"));
         env("216", NULL, NULL); CHECK(nr_fallback(D) == 1 && is("DM_RENDERER", "old"), SAY("... back on Auto: the older engine"));
         put("nr_lost", "1\nstock|216\n"); env("216", NULL, NULL); a = nr_fallback(D); setenv("DM_RENDERER", "native", 1); CHECK(!a && nr_fallback_lost(D) == 1, SAY("the default, set under the same name after that, is not a choice: told"));
         put("nr_lost", NULL); env("216", NULL, NULL); put("nr_compiler_crash", "1\n"); a = nr_fallback_compiler(D);
-        CHECK(a == 0 && !get("nr_compiler_crash") && get("nr_lost") && nr_fallback(D) == 0, SAY("a compiler crash: 1 counted, still the native renderer (its pipeline in a plainer form)"));
-        put("nr_compiler_crash", "1\n"); CHECK(nr_fallback_compiler(D) == 1 && nr_fallback(D) == 1 && is("DM_RENDERER", "old"), SAY("the second: the older engine at this start"));
+        CHECK(a == 0 && !get("nr_compiler_crash") && !get("nr_lost") && get("nr_ccrash") && !strcmp(get("nr_ccrash"), "1\nstock|216\n") && nr_fallback(D) == 0, SAY("a compiler crash: 1 counted, still the native renderer (its pipeline in a plainer form)"));
+        put("nr_compiler_crash", "1\n"); a = nr_fallback_compiler(D); CHECK(a == 0 && !strcmp(get("nr_ccrash"), "2\nstock|216\n") && nr_fallback(D) == 0 && is("DM_RENDERER", NULL), SAY("the second: still the native renderer (without the driver's optimizer)"));
+        a = nr_fallback_compiler(D); CHECK(a == 0 && !strcmp(get("nr_ccrash"), "2\nstock|216\n"), SAY("a start without a crash in between: the count stays"));
+        put("nr_compiler_crash", "1\n"); CHECK(nr_fallback_compiler(D) == 1 && nr_fallback(D) == 1 && is("DM_RENDERER", "old") && !get("nr_ccrash"), SAY("the third: the older engine at this start"));
+        env("216", NULL, NULL); CHECK(nr_fallback_compiler(D) == 0 && nr_fallback(D) == 1, SAY("... and at the next ones, told once"));
+        put("nr_lost", "1\nstock|216\n"); env("216", NULL, NULL); put("nr_compiler_crash", "1\n"); a = nr_fallback_compiler(D); CHECK(a == 0 && !strcmp(get("nr_lost"), "1\nstock|216\n") && nr_fallback(D) == 0, SAY("a lost GPU and a compiler crash: two counts, no switch"));
+        put("nr_ccrash", "2\nstock|215\n"); put("nr_compiler_crash", "1\n"); a = nr_fallback_compiler(D); CHECK(a == 0 && !strcmp(get("nr_ccrash"), "1\nstock|216\n"), SAY("crashes of an older version: not counted"));
+        put("nr_lost", NULL); nr_fallback_good(D); CHECK(!get("nr_ccrash"), SAY("10 minutes of play: the compiler's count starts over too"));
         put("nr_lost", NULL); env("216", NULL, NULL); nr_fallback_lost(D); nr_fallback_good(D); CHECK(!get("nr_lost"), SAY("10 minutes of play: the count starts over"));
 #ifdef NRF_FLOOR
         put("nr_lost_scale", NULL); CHECK(nr_fallback_scale_lost(D, 0.5f) == 0 && !get("nr_lost_scale"), SAY("lost at 50 % 3D: no resolution floor, the loss itself counts"));
@@ -101,11 +107,12 @@ int main(void) {
 #endif
 #ifdef NRF_TOLD
         char say[600]; nr_fallback_told(D, 0, say, sizeof say); CHECK(strstr(say, G[i]) && strstr(say, "lost the GPU") && !strstr(say, "Mali") && !strstr(say, "driver package"), SAY("the player is told, with this GPU's name"));
-        nr_fallback_told(D, 1, say, sizeof say); CHECK(strstr(say, G[i]) && strstr(say, "crashed") && !strstr(say, "Mali"), SAY("the same for the compiler"));
+        nr_fallback_told(D, 1, say, sizeof say); CHECK(strstr(say, G[i]) && strstr(say, "crashed") && strstr(say, "three starts") && !strstr(say, "Mali") && !strstr(say, "%"), SAY("the same for the compiler"));
 #endif
     }
 #ifdef NRF_TOLD
-    { char say[600]; put("gpu.txt", "Mali-G615 MC2\n"); nr_fallback_told(D, 0, say, sizeof say); CHECK(strstr(say, "Mali-G615 MC2") && strstr(say, "driver package"), "on a Mali the player is told of the driver packages too"); }
+    { char say[600]; put("gpu.txt", "Mali-G615 MC2\n"); nr_fallback_told(D, 0, say, sizeof say); CHECK(strstr(say, "Mali-G615 MC2") && strstr(say, "driver package"), "on a Mali the player is told of the driver packages too");
+      nr_fallback_told(D, 1, say, sizeof say); CHECK(strstr(say, "Mali-G615 MC2") && strstr(say, "two starts") && strstr(say, "driver package"), "... and that two starts crashed, where the compiler did it"); }
 #endif
 
     // a Switch 2 program (title ID 04...) has no older engine to go to (12-31): nothing counted or switched on any of these GPUs, the compiler's marker still taken
@@ -114,7 +121,7 @@ int main(void) {
 #define SAY2(s) (snprintf(w, sizeof w, "%s, a Switch 2 program: %s", S[i], s), w)
         int a = nr_fallback_lost(D), b = nr_fallback_lost(D); CHECK(!a && !b && !get("nr_lost"), SAY2("two lost GPUs are not counted, the player is told nothing"));
         put("nr_compiler_crash", "1\n"); a = nr_fallback_compiler(D); put("nr_compiler_crash", "1\n"); b = nr_fallback_compiler(D);
-        CHECK(!a && !b && !get("nr_compiler_crash") && !get("nr_lost"), SAY2("nor two compiler crashes"));
+        CHECK(!a && !b && !get("nr_compiler_crash") && !get("nr_lost") && !get("nr_ccrash"), SAY2("nor two compiler crashes"));
         CHECK(nr_fallback(D) == 0 && is("DM_RENDERER", NULL) && is("DM_NR_FALLBACK", NULL), SAY2("the native renderer stays"));
         put("nr_lost", NULL); env("217", NULL, NULL); setenv("DM_PROGRAM_ID", "0100A3D008C5C000", 1); a = nr_fallback_lost(D); b = nr_fallback_lost(D); snprintf(w, sizeof w, "%s, the same game's Switch 1 program: switched at the second", S[i]);
         CHECK(!a && b && nr_fallback(D) == 1, w);

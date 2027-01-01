@@ -178,7 +178,7 @@ HLE_FORCE("nvnBootstrapLoader", "the NVN graphics API is replaced wholesale with
 #include "nvn_frame.h"    // the frame driver (nvn_frame.c): queue, sync waits, window, present
 #include "golden_rec.h"   // golden-frame recordings (DM_GOLDEN_REC): GOLDEN_SUB_BEGIN / _END around a submission, GOLDEN_PRESENT before a present
 
-// The NVN call a thread is in (fable-loads.md I2, the load's wait profile in android_main.c): the calls that can wait or do heavy work (acquire, present,
+// The NVN call a thread is in (loads notes I2, the load's wait profile in android_main.c): the calls that can wait or do heavy work (acquire, present,
 //   submit, sync wait, finish, texture / pool / program set-up) mark their thread's slot on entry and restore it on return; a sampler thread reads it by kernel
 //   thread id, with no signal. 64 slots, kept for the process (the threads that call NVN are few and long-lived). Linux only (none on Apple builds)
 #ifdef __linux__

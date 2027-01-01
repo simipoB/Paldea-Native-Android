@@ -476,7 +476,7 @@ void nvn_vk_mem_pressure(int why) __attribute__((weak));   // nvn_vk.c mp_serve:
 void nr_mem_pressure(int why) __attribute__((weak)); void nr_memory_log(void) __attribute__((weak));   // the same with the native renderer drawing (nr_memory.c); its GPU memory in one line
 JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeTrimMemory(JNIEnv *env, jclass c, jint level) {   // GameActivity.java onTrimMemory
     (void)env; (void)c; fprintf(stderr, "[mem] Android: trim memory, level %d\n", (int)level);
-    if (nvn_vk_mem_pressure) nvn_vk_mem_pressure(level >= 20 ? 3 : 2); if (nr_mem_pressure) nr_mem_pressure(level >= 20 ? 3 : 2);   // (20 TRIM_MEMORY_UI_HIDDEN and up: the game is off the screen)
+    if (nvn_vk_mem_pressure) nvn_vk_mem_pressure(level >= 20 ? 3 : 2); if (nr_mem_pressure && level < 20) nr_mem_pressure(2);   // (20 TRIM_MEMORY_UI_HIDDEN and up: the game is off the screen. The native renderer serves this at a frame's end, and off the screen no frame is drawn: the textures uploaded ahead went when the player came back, and were needed again at once. A phone that runs short asks for itself, log_mirror below)
 }
 JNIEXPORT jlong JNICALL Java_com_nxnative_GameActivity_nativeFrames(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_nvn_frame_count ? (jlong)dm_nvn_frame_count() : -1; }   // the performance overlay's fps
 // The performance overlay's line as a premultiplied RGBA picture (GameActivity.java perfBitmap), w x h at x, y in window pixels: the native renderer draws it into the frame
@@ -2319,7 +2319,7 @@ void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {
 }
 // Loading (GameActivity polls this every 500 ms and tells Android 13+ through GameManager.setGameState, so the system can raise the clocks and the storage
 //   speed for it): a loading screen as hle_nvn.c tells it by the picture (dm_loading_poll: the game reads 8 MB/s or more while under 60 draws a frame, over at
-//   the first full frame; fable-loads.md I1). DM_LOAD_DETECT=reads: the rule before 2026-11-24, the game reading 8 MB/s or more until under 1 MB/s for 2 s,
+//   the first full frame; loads notes I1). DM_LOAD_DETECT=reads: the rule before 2026-11-24, the game reading 8 MB/s or more until under 1 MB/s for 2 s,
 //   which open-world streaming met too (Arceus #98's "12.03 s load" was play: 430-530 draws a frame). A load also tells the hint session (Android 16:
 //   APerformanceHint_notifyWorkloadSpike) that this frame's CPU work jumps, before the governor sees the late frames. DM_LOAD_HINT=0: neither
 // A load's report (the white screen before a battle, 2026-11-19): every thread's CPU time over the load (/proc/self/task/<tid>/stat utime + stime), the core it was last
@@ -2364,7 +2364,7 @@ static void load_report(const thr_snap *a, int na, const thr_snap *b, int nb, ui
         fprintf(stderr, "[cpu]   %-16s tid %d: %.2f s CPU (%.0f %% of a core), core %d (%.2f GHz)\n", t->name, t->tid, (double)top[k].d / hz, 100.0 * (double)top[k].d / hz / secs, t->cpu, core_max_khz(t->cpu) / 1e6); }
 }
 // A load profiled (DM_LOAD_PROF=1; off by default since v0.100: Arceus Native v0.99 closed at start with it on, and only DM_LOAD_PROF=0 let it start;
-//   fable-loads.md I3 / I4): while a load runs, up to LP_SLOTS threads are sampled 1000 times a second of their own
+//   loads notes I3 / I4): while a load runs, up to LP_SLOTS threads are sampled 1000 times a second of their own
 //   CPU time (a SIGPROF timer aimed at each thread): the replay thread (hle_nvn.c dm-replay) and the game's main thread (g_game_tid; getpid() was the Java UI
 //   thread) from the start, then each thread load_boost's pass finds at a quarter of a core or more. A sample in a game module keeps its pc and lr only (in game
 //   code x29 need not be a frame pointer, and a bad read would land in the crash handler); in host code the frame-pointer chain follows (the engine keeps frame
@@ -2444,7 +2444,7 @@ static void lp_keep_newest(int keep) {   // load_prof_*.txt in the data folder b
     closedir(d); qsort(l, (size_t)n, sizeof *l, lp_cmp);
     for (int i = keep; i < n; i++) { char p[1400]; snprintf(p, sizeof p, "%s/%s", g_files, l[i].n); unlink(p); }
 }
-void dm_thread_names_refresh(void) __attribute__((weak));   // hle_thread.c (fable-loads.md I5)
+void dm_thread_names_refresh(void) __attribute__((weak));   // hle_thread.c (loads notes I5)
 static void load_prof(int start) {
     if (!lp_on()) return;
     extern int nvn_rq_tid(void) __attribute__((weak));
@@ -2473,7 +2473,7 @@ static void load_prof(int start) {
     }
     g_lp_ntimer = 0; lp_keep_newest(12);
 }
-// The game's main thread in a load (fable-loads.md I2): a sampler thread looks every 10 ms at its kernel state (R running, S asleep, D in the kernel's I/O),
+// The game's main thread in a load (loads notes I2): a sampler thread looks every 10 ms at its kernel state (R running, S asleep, D in the kernel's I/O),
 //   the SVC it is in with the game's return address there (hle_thread.c dm_main_where) and the NVN call it is in (hle_nvn.c dm_nvn_where); no signal, so no
 //   EINTR anywhere. At the end of the load the shares print: asleep in nvnWindowAcquireTexture is the load waiting for frames (cause 1), asleep in an SVC on a
 //   lock (0x1a ArbitrateLock, 0x1c WaitProcessWideKeyAtomic, 0x34 WaitForAddress ...) is a hand-off between threads (cause 5). DM_LOAD_WAITPROF=0: off
@@ -2514,7 +2514,7 @@ static void wait_prof(int start) {
 }
 // Loads on the fast cores (the white screen before a battle: one thread's CPU work, 2.7 s of a 4 s load on a Galaxy S25+, file reads 0.18 s). While a load runs, every
 //   poll (500 ms) the threads that used a quarter of a core or more since the last one and are not boosted already get a little higher priority (nice -4) and,
-//   when they fit (boost_plan.h, fable-loads.md L3: busy threads plus the threads pinned already at most the fast cores), the phone's fast cores (a clock limit of
+//   when they fit (boost_plan.h, loads notes L3: busy threads plus the threads pinned already at most the fast cores), the phone's fast cores (a clock limit of
 //   70 % of the fastest or more). Each thread's own mask is saved and given back when the load is over. The touch menu's threads (dm-touch, dm-tapdrive,
 //   dm-discover) are left out: their memory scans run at nice 10 so they never come before the game (#112: dm-touch was moved to the fast cores at nice -4 in a
 //   load). The start-up prewarm's threads (dm-prewarm) are left out too: after a stamped start (nvn_vk.c, perf-1124 S3) they build the rest of the list in the

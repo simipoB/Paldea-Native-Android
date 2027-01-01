@@ -40,6 +40,13 @@ public final class TexPrefillTest {
         check(ask("native package", "/d/panvk.so", "", V + " ok", false, false) == N, "a package with BC textures: the pack stays for the phone's own driver");
         check(ask("decode stock", "/d/panvk.so", "", V + " ok", false, false) == N, "a package chosen since the last start: the word was the phone's own driver's, nothing removed");
         check(ask("native package", "", "", V + " ok", false, false) == N, "back on the phone's own driver: the package's word does not count");
+        // ... and a package that converts where the phone's own driver decodes (PanVK on a G615 before r49): once, then never again (before 12-31: at every start)
+        check(ask("compact package", "/d/panvk.so", "", V + " decode", false, false) == C, "a package that converts, the phone's own driver left them out: converted");
+        check(ask("compact package", "/d/panvk.so", "", V + " ok", false, false) == N, "a package that converts, converted: not again");
+        check(ask("compact package", "/d/panvk.so", "", V + " left", false, false) == N, "a package that converts, the setup's tool would not: not asked at every start");
+        check(ask("decode stock", "", "", V + " left", false, false) == R, "back on the phone's own driver, which decodes: the pack's room given back");
+        // the setting's other words: the engine converts with anything but off (vk_quirks.h gpu_bc_decoded)
+        want("decode stock", "etc2", V + " ok", N, "ETC2 asked for on a decoding GPU: its pack stays"); want("decode stock", "1", "", C, "1 on a decoding GPU: converted");
         // Snapdragon with BC textures (nearly all): nothing converted, a pack left there goes once the driver was asked
         snap("", "", "", "", false, N, "nothing known"); snap("native stock", "", "", "", false, R, "BC textures, no pack"); snap("native stock", "", "", V + " bc", false, R, "BC textures, the setup's own answer");
         snap("native stock", "", "", V + " ok", false, R, "BC textures, a pack from another phone's folder"); snap("native stock", "", "on", "", false, R, "BC textures, Compact chosen: nothing to convert");

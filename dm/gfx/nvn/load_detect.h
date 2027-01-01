@@ -1,4 +1,4 @@
-// A loading screen told by the picture (fable-loads.md L1 / I1, 2026-11-24). android_main.c used to call it a load while the game read 8 MB/s or more of its files,
+// A loading screen told by the picture (loads notes L1 / I1, 2026-11-24). android_main.c used to call it a load while the game read 8 MB/s or more of its files,
 //   until reads stayed under 1 MB/s for 2 s; open-world streaming met that too: the "12.03 s load" of Arceus #98 was ordinary play (430-530 draws a frame, 600
 //   frames per 10 s, 19 MB read), while the real loading screens in the logs read 140-420 MB with 20-40 draws a frame. Here a load is reads of 8 MB/s or more
 //   AND fewer than LD_DRAWS draws in each of the last LD_PRESENTS presents; it ends at the first present with LD_DRAWS draws or more. Two additions to that rule:

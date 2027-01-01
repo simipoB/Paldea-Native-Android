@@ -3,6 +3,7 @@
 //   nvn/nvn_frame.c does: work, submit, present, then the frame's start on the vsync link. Each case is a process of its own, all side by side (about 25 s).
 //   bash t_present_sim.sh      (API=<file> VSYNC=<file>: other versions of the two; SAY=1: their log lines too)
 #include "nr.h"
+#include "nr_fence_time.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -64,7 +65,12 @@ void nr_log(const char *f, ...) { char b[700]; va_list a; va_start(a, f); vsnpri
 nr_img *nr_img_for(const tex_t *t) { (void)t; return &timg; } void nr_img_read(nr_img *x) { (void)x; } void nr_exec_frame_end(void) {} uint64_t nr_last_fence(void) { return subs; } uint64_t nr_done_fence(void) { return subs_done; } void nr_mw_frame(nr_img *x, const int c[4]) { (void)x; (void)c; } void nr_debug_img_stats_at(uint64_t p) { (void)p; }
 int nr_fg_on(void) { return 0; } void nr_barrier_all(VkCommandBuffer c) { (void)c; } void nr_queue_idle_all(void) {} void nr_scale_sc_drop(void) {} void nr_ovl_sc_drop(void) {} int nr_scale_ready(VkFormat f) { (void)f; return 1; }
 int nr_scale_draw(VkCommandBuffer cb, nr_img *src, int32_t cx, int32_t cy, int32_t cw, int32_t ch, int flip, VkImage dst, VkFormat fmt, VkExtent2D ext, const int32_t box[4], int slot) { (void)cb; (void)src; (void)cx; (void)cy; (void)cw; (void)ch; (void)flip; (void)dst; (void)fmt; (void)ext; (void)box; (void)slot; return 1; }
-int nr_ovl_draw(VkCommandBuffer cb, VkImage i, VkFormat f, VkExtent2D e) { (void)cb; (void)i; (void)f; (void)e; return 0; } double nr_gpu_last_ms(void) { return no_times ? -1 : gpu_ms; }
+int nr_ovl_draw(VkCommandBuffer cb, VkImage i, VkFormat f, VkExtent2D e) { (void)cb; (void)i; (void)f; (void)e; return 0; }
+// the GPU's time as nr_core.c reads it: the submission's own (timestamps), or from fences (by_fence: Mali, PowerVR), seen in their order once they are signalled
+static int by_fence; static struct { ft_part p; uint64_t done; } fq[64]; static unsigned fh, ft_; static ft_open fo; static ft_sum fs; static double f_last = -1; static uint32_t f_sub;
+static void f_push(int mark, uint64_t handed, uint64_t done) { if (!by_fence || fh - ft_ == 64) return; fq[fh % 64].p = mark ? (ft_part){ .handed = handed, .mark = 1 } : ft_handed(&fo, ++f_sub, f_sub, handed, 1); fq[fh++ % 64].done = done; }   // (under qm)
+void nr_gpu_time_mark(void) { const char *e = getenv("DM_NR_GPUTIME_MARK"); if (e && !strcmp(e, "0")) return; pthread_mutex_lock(&qm); f_push(1, mono(), gpu_end); pthread_mutex_unlock(&qm); }
+double nr_gpu_last_ms(void) { if (no_times) return -1; if (!by_fence) return gpu_ms; pthread_mutex_lock(&qm); for (; ft_ != fh && fq[ft_ % 64].done <= mono(); ft_++) { double w; ft_end(&fs, &fq[ft_ % 64].p, fq[ft_ % 64].done, 1, &w); if (w > 0) f_last = w; } double r = f_last; pthread_mutex_unlock(&qm); return r; }
 static void phone(void) {
     void **p = (void **)&nrv; for (size_t i = 0; i < sizeof nrv / sizeof *p; i++) p[i] = (void *)ok;
     nrv.vkGetInstanceProcAddr = f_gipa; nrv.vkCreateSemaphore = f_sem; nrv.vkDestroySemaphore = f_nosem; nrv.vkCreateFence = f_fence; nrv.vkResetFences = f_reset; nrv.vkGetFenceStatus = f_status; nrv.vkWaitForFences = f_wait; nrv.vkQueueSubmit = f_submit;
@@ -76,7 +82,7 @@ static played play(double secs) {
     static uint64_t done[4], at; static unsigned f; static tex_t tex; uint64_t t0 = mono(), last = t0, end = t0 + (uint64_t)(secs * 1e9); int p0 = npics; played r = { 0 };
     do { uint64_t per = (uint64_t)slots * 16666667ull;
         if (subs >= (uint64_t)ahead) { until(done[(f - (unsigned)ahead) % 4]); subs_done = subs + 1 - (uint64_t)ahead; } until(mono() + 3000000);   // (the image's sync, then 3 ms of its own work)
-        pthread_mutex_lock(&qm); done[f % 4] = gpu_run(NULL, gpu_ms); subs++; pthread_mutex_unlock(&qm); f++;
+        pthread_mutex_lock(&qm); done[f % 4] = gpu_run(NULL, gpu_ms); subs++; f_push(0, mono(), done[f % 4]); pthread_mutex_unlock(&qm); f++;
         nr_present(&tex, (double)per / 1e9, NULL);
         if (nr_link_active()) { if (!nr_link_wait_tick(slots, 2 * per) && at > mono()) until(at); } else if (at > mono()) until(at);
         uint64_t t = mono(); at = t + per; double d = (t - last) / 1e6; if (d > r.longest) r.longest = d; if (d > per / 1e6 * 1.4) r.late++; last = t; r.frames++;
@@ -98,8 +104,11 @@ static void slow_30(void) {
     played a = play(4); ck(a.fps > 28.5 && a.pics > 10.5 && a.pics < 17, "the game keeps its speed: %.1f fps, %.1f of them shown", a.fps, a.pics); stall(0); ck(said("keeps up again"), "a touch: noticed within 2 s");
     a = play(3); ck(a.fps > 28.5 && a.pics > 28.5, "and every frame shown again: %.1f fps, %.1f pictures", a.fps, a.pics); ck(!g_link_rescued && nr_link_active() && !rescue_until, "the game's start stays on the display's vsyncs"); }
 static void slow_30_in(void) { ahead = 3; slow_30(); }
+static void slow_fence_old(void) { by_fence = 1; slow_old(); ck(!said("takes pictures slower"), "and the screen was never taken for slow: the wait for its image counted as the GPU's work (%.0f ms last)", f_last); }
+static void slow_fence(void) { by_fence = 1; slow_30(); double g = nr_gpu_last_ms(); ck(g > 20 && g < 26, "the GPU's time from fences: %.1f ms of 22", g); } static void slow_fence_in(void) { ahead = 3; slow_fence(); }
 static void slow_60(void) { slots = 1; gpu_ms = 11; play(3); stall(1); played a = play(4); ck(a.fps > 56 && a.pics < 17, "60 fps under it: %.1f fps, %.1f shown", a.fps, a.pics); stall(0); a = play(3); ck(a.fps > 56 && a.pics > 56, "a touch: %.1f fps, %.1f shown", a.fps, a.pics); }
 static void slow_not(void) { gpu_ms = 50; play(6); gpu_ms = 25; play(1); hz = 60; play(4); no_times = 1; gpu_ms = 50; hz = 120; play(6); ck(!said("takes pictures slower"), "a GPU that can not fit the frame, with and without GPU times: not a slow screen"); }
+static void slow_not_fence(void) { by_fence = 1; slow_not(); }
 static void slow_lost(void) { gpu_ms = 22; play(2); stall(1); int m = sc_makes; lose = 1; played a = play(3); ck(sc_makes == m + 1 && a.frames > 45, "the window lost while the screen is slow: made again %d time(s), judged anew, the game goes on (%d frames in 3 s, 36 to 45 at the screen's pace)", sc_makes - m, a.frames); stall(1); stall(0); a = play(3); ck(a.fps > 28.5 && a.pics > 28.5, "and %.1f fps, %.1f pictures after it", a.fps, a.pics); }
 static int run(const char *name, void (*fn)(void), const char *env) {
     fflush(stdout); int fd[2]; if (pipe(fd)) return -1;
@@ -108,7 +117,8 @@ static int run(const char *name, void (*fn)(void), const char *env) {
     printf("-- %s%s%s\n", name, *env ? "   " : "", env); phone(); fn(); fflush(stdout); _exit(bad != 0); }
 int main(void) {
     struct { const char *name; void (*fn)(void); const char *env; } c[] = { { "the screen's rate", rate_old, "DM_NR_VSYNC_RATE=0" }, { "the screen's rate", rate_30, "" }, { "the screen's rate, 60 fps", rate_60, "" }, { "the rescue", rescue, "" },
-        { "a slow screen", slow_old, "DM_NR_SLOW_SCREEN=0" }, { "a slow screen, the wait at the game's frame start", slow_30, "" }, { "a slow screen, the wait in the present", slow_30_in, "" }, { "a slow screen, 60 fps", slow_60, "" }, { "a slow GPU", slow_not, "" }, { "a slow screen, the window lost", slow_lost, "" } };
+        { "a slow screen", slow_old, "DM_NR_SLOW_SCREEN=0" }, { "a slow screen, the wait at the game's frame start", slow_30, "" }, { "a slow screen, the wait in the present", slow_30_in, "" }, { "a slow screen, 60 fps", slow_60, "" }, { "a slow GPU", slow_not, "" }, { "a slow GPU, its time from fences", slow_not_fence, "" },
+        { "a slow screen, the GPU's time from fences", slow_fence_old, "DM_NR_GPUTIME_MARK=0" }, { "a slow screen, the GPU's time from fences", slow_fence, "" }, { "a slow screen, the GPU's time from fences, the wait in the present", slow_fence_in, "" }, { "a slow screen, the window lost", slow_lost, "" } };
     enum { NC = sizeof c / sizeof *c }; int fd[NC], wrong = 0; for (int i = 0; i < NC; i++) fd[i] = run(c[i].name, c[i].fn, c[i].env);
     for (int i = 0; i < NC; i++) { char b[4096]; ssize_t n; while ((n = read(fd[i], b, sizeof b)) > 0) fwrite(b, 1, (size_t)n, stdout); }
     for (int i = 0, st; i < NC; i++) { wait(&st); wrong += !WIFEXITED(st) || WEXITSTATUS(st); }

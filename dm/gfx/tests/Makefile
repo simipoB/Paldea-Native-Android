@@ -48,7 +48,7 @@ t_quirks: t_quirks.c ../nvn/vk_quirks.h
 	$(CC) -O2 -Wall -I../nvn -o $@ t_quirks.c
 t_pso_lru: t_pso_lru.c ../nvn/pso_lru.h
 	$(CC) -O1 -Wall -I../nvn -o $@ t_pso_lru.c
-# The loading-screen detector and a load's frame hold (nvn/load_detect.h, fable-loads.md L1 / I1): plain C, any OS
+# The loading-screen detector and a load's frame hold (nvn/load_detect.h, loads notes L1 / I1): plain C, any OS
 t_load_detect: t_load_detect.c ../nvn/load_detect.h
 	$(CC) -O1 -Wall -I../nvn -o $@ t_load_detect.c
 # A frame's work for the performance hint and the fps guard (nvn/nvn_work.h, perf-1124 G2'): plain C, any OS

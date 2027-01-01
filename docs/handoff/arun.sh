@@ -1,7 +1,7 @@
 #!/bin/bash
 # arun.sh <tag> <env lines...>: the user's Arceus env (backup) + these lines, start, load the save, screenshot to arc/<tag>.png
-A="/c/Users/daniel/AppData/Local/Android/Sdk/platform-tools/adb.exe -s 10.0.0.178:5555"; F=/sdcard/Android/data/com.nxnative.arceus/files
-SC=/c/Users/daniel/AppData/Local/Temp/claude/c--Users-daniel-PKShield-Android/26aa72e2-84b8-4dc8-a80a-4c8cf916ead8/scratchpad
+A="${ADB:-adb}"; F=/sdcard/Android/data/com.nxnative.arceus/files
+SC=${SC:-$HOME/arceus-shots}
 tag=$1; shift
 $A shell "am force-stop com.nxnative.arceus; cp /data/local/tmp/arceus_env_backup.txt $F/env.txt"
 for e in "$@"; do $A shell "echo $e >> $F/env.txt"; done

@@ -2333,7 +2333,7 @@ static uint64_t submit_tracked(sub_t *s, VkCommandBuffer *cbs, uint32_t n) {
     uint64_t f = ++g_fence; s->fence = f; cr_submitted(s);
     if (!g_tlsem) {   // a new fence for this submission (the slot is reused only after its last submission completed, so the old fence is no longer waited on)
         static int reuse = -1; if (reuse < 0) { const char *e = getenv("DM_VK_FENCE_REUSE"); reuse = !(e && !strcmp(e, "0")); }   // (DM_VK_FENCE_REUSE=0: destroyed and made again, as before)
-        if (s->vf && reuse) VKCHECK(vkResetFences(g_dev, 1, &s->vf));   // (the same fence again: no destroy + create per submission, fable-cpu fix 4)
+        if (s->vf && reuse) VKCHECK(vkResetFences(g_dev, 1, &s->vf));   // (the same fence again: no destroy + create per submission, cpu notes fix 4)
         else { if (s->vf) vkDestroyFence(g_dev, s->vf, NULL);
                VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; s->vf = VK_NULL_HANDLE; VKCHECK(vkCreateFence(g_dev, &fi, NULL, &s->vf)); }
     }
@@ -3160,7 +3160,7 @@ static long pre_budget(void) {
               double gb = kb / 1048576.0; mb = gb >= 11.0 ? 512 : gb >= 7.0 ? 256 : 96; }   // (MemTotal is a little under the phone's rating: 12 GB shows about 11)
     b = mb << 20; VLOG("packaged textures: up to %ld MB uploaded ahead and not drawn yet", mb); return b;
 }
-// The budget in a loading screen (fable-loads.md L4; hle_nvn.c dm_loading): #112's load left 156 textures to their first use (budget or queue full) and spent
+// The budget in a loading screen (loads notes L4; hle_nvn.c dm_loading): #112's load left 156 textures to their first use (budget or queue full) and spent
 //   325 ms of one 1796 ms frame uploading 1436 of them on the drawing thread. DM_VK_PRE_BUDGET_MB=<n> raises the budget to n MB while a load is on and the phone
 //   has 2.5 GB or more available (MemAvailable, read at most once a second); unset (the default until the load report's counters are measured on phones):
 //   the budget stays as above. The counters split what was left to its first use by the budget and by the full queue (the load report, hle_nvn.c)
@@ -3543,7 +3543,7 @@ static int b10_storage_bind(vtex *x, const spv_res *r, VkFormat f, int st, int i
 static int draw_memo_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_DRAW_MEMO"); v = !(e && *e == '0'); VLOG("draw lookups: %s", v ? "remembered between draws (DM_VK_DRAW_MEMO=0: not)" : "not remembered (DM_VK_DRAW_MEMO=0)"); } return v; }
 static VkImageView tex_view_for_(int tid, const spv_res *r, int storage, const char *skey, int st, int img_writes, vtex **xo);
 // tex_view_for's answers remembered (DM_VK_DRAW_MEMO): draws bind the same textures as the draws before them, and every binding went through treg_get (a copy of
-//   the registration), tex_res (g_smu, two hash lookups) and view_get (its view list, a scan) each time (fable-cpu.md fix 5). An answer, by texture ID and shader
+//   the registration), tex_res (g_smu, two hash lookups) and view_get (its view list, a scan) each time (cpu notes fix 5). An answer, by texture ID and shader
 //   binding, holds while nothing it was made from can have changed: the registrations and the second images for another BC kind (g_tvm_gen), the textures by
 //   serial (g_ser_gen: every image put in or taken out, so the image it names is still alive), the game's writes to tracked texture memory (nvn_dirty_now: a
 //   packaged texture the CPU wrote is uploaded again by tex_res) and the frame. A hit still marks the image read (sk_read, depth_read: the stores it needs).
@@ -4862,7 +4862,7 @@ static nvn_hmap g_pso = {.klen = sizeof(pkey)}, g_pso_fail = {.klen = sizeof(pke
 typedef struct { uint8_t cull, front, topo, dt, dw, dcmp, st, pad; uint8_t sop[2][4]; uint32_t stride[16]; } sst;   // sop[face]: fail, pass, depth fail, compare
 typedef struct { pkey k; sst s; } pkey_s;
 // Points and lines are never culled (Vulkan culls polygons only; the dynamic path sends NONE for them, draw_), so their cull mode is folded to NONE in the key: fewer
-//   pipelines to build without extended dynamic state (fable-cpu fix 6). The prewarm folds the recorded lists the same way. DM_VK_SST_FOLD=0: kept as the game set it
+//   pipelines to build without extended dynamic state (cpu notes fix 6). The prewarm folds the recorded lists the same way. DM_VK_SST_FOLD=0: kept as the game set it
 static int sst_fold_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_SST_FOLD"); v = !(e && !strcmp(e, "0")); } return v; }
 static int topo_class(VkPrimitiveTopology t);
 static void sst_fold(sst *s) { if (sst_fold_on() && topo_class((VkPrimitiveTopology)s->topo) < 2) s->cull = VK_CULL_MODE_NONE; }
@@ -5267,7 +5267,7 @@ static void prewarm_pace(int i, int *waits) {
     static int lm = -1; if (lm < 0) { const char *e = getenv("DM_VK_PREWARM_LOWMEM"); lm = !(e && !strcmp(e, "wait")); }
     for (int k = 0; k < 600; k++) { long m = mem_avail_mb(); if (m < 0 || m >= floor_mb) break; if (!k) { (*waits)++; if (lm) pw_release("low memory"); } usleep(100000); }   // at most a minute per wait
 }
-// ---- A later start without the hold, the list kept from growing, the cap (perf-1124 fable-loads.md S3 / S4; the rules without a GPU: prewarm_policy.h)
+// ---- A later start without the hold, the list kept from growing, the cap (perf-1124 loads notes S3 / S4; the rules without a GPU: prewarm_policy.h)
 // S3: a complete prewarm leaves a stamp beside the pipeline cache (<DM_VK_PCACHE>.stamp: the lists' sizes, the cache's, the driver's pipelineCacheUUID and
 //   version, the app's version code, the shader pack and the shader rewrites in force). A later start that finds the same stamp knows every listed pipeline is
 //   in the driver's cache: DM_VK_PREWARM_HOLD decides how much of the list the game waits for then. "none" where a pipeline missing in play is built in the
@@ -5275,7 +5275,7 @@ static void prewarm_pace(int i, int *waits) {
 //   cache until the first present; the first 600 list entries (boot, title screen, the first area: the list is in first-use order) where a missing pipeline is
 //   built on the spot, a hitch (Legends: Arceus, profile async_pso_off). "all": every pipeline, as before. A start whose stamp differs (the first, a grown list,
 //   a new driver or app) holds for every pipeline as before. Measured waits: Arceus on an Adreno 830 + Turnip 5-11 s at every start with a 105.8 MB cache,
-//   Shield on the S25+ 1.6 s, a Mali-G610 21-26 s (fable-loads.md section 1)
+//   Shield on the S25+ 1.6 s, a Mali-G610 21-26 s (loads notes section 1)
 static atomic_int g_pw_warm;       // this start matched the stamp: the prewarm's threads go on until the first present (prewarm_wait, mtl_present)
 static int g_pw_hold_n;            // >0: the game is let go once the first g_pw_hold_n list entries are handled
 static atomic_int g_pw_hold_cnt;   // (of those, handled so far)
@@ -7215,7 +7215,7 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 //   (Scarlet: 43 ms a frame waiting on the submission it had just made) otherwise waits for the whole replay and then the whole GPU frame, one after the other; on the
 //   console the GPU starts at once. The cut waits for the next change of render target, so no pass is split (cutting inside a pass, then opening it again, made
 //   Sword flash white)
-// A frame held whole (DM_VK_FRAME_HOLD) is not split (2026-11-24, fable-cpu fix 4): its parts would not reach the GPU before the present anyway, and from 5 parts on
+// A frame held whole (DM_VK_FRAME_HOLD) is not split (2026-11-24, cpu notes fix 4): its parts would not reach the GPU before the present anyway, and from 5 parts on
 //   (NSUB - 1, above ~750 draws at 150) the hold was flushed early, so in the heaviest scenes the frame was never whole (store decisions, passes run as one) and each part
 //   cost a command pool reset, a command buffer and a queue submission. Profile vk_split_held whole (Sword / Shield; Scarlet / Violet split them as before, they wait on
 //   the submission they just made); DM_VK_SPLIT_HELD=1 / 0 overrides. Not held: every DM_GAME_VK_SPLIT draws (profile vk_split: 150, Sword / Shield 600; DM_VK_SPLIT=<n>)

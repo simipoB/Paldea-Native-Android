@@ -102,7 +102,7 @@ static inline uint64_t vkp_want_legacy(vk_pacer *p, uint64_t now, uint64_t r, ui
 //   (target 33.37)"). Here the grid is kept while its time is no later than the legacy clamp allows (+ half a refresh), and every asked time sits half a
 //   refresh before a reported vsync (vkp_snap, the nearest), so jitter under half a refresh changes nothing. The vsync a frame can be shown at stays within
 //   legacy's bounds (now + lead .. now + lead + a refresh; never more than an interval and a refresh ahead): with mailbox a longer lead lets a newer frame
-//   replace one still waiting (fable-final M1), which t_vk_pace's compositor does not model. t_vk_pace "one grid": a 59.93 Hz panel against the game's 60.000
+//   replace one still waiting (pacing notes M1), which t_vk_pace's compositor does not model. t_vk_pace "one grid": a 59.93 Hz panel against the game's 60.000
 //   Hz grid, uneven frames before / now per scenario (and hle_nvn.c's grid on the display's refresh too, nvn_pace_grid)
 static inline uint64_t vkp_want_grid(vk_pacer *p, uint64_t now, uint64_t r, uint64_t iv, uint64_t lead) {
     if (lead < r) lead = r;

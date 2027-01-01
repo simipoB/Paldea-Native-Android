@@ -2,6 +2,7 @@
 //   it was handed over; the sum of the parts' work is what has to come out.   gcc -O2 -Wall t_fence_time.c -o t && ./t
 //   Beside it the rule until 12-31 (a fence for the last part alone) and the simplest cure (the first part's hand-over to the last part's end), which each fail one of the cases
 #include "../native/nr_fence_time.h"
+#include "../native/slow_screen.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +25,8 @@ static got run(queue *q, const frame_t *f, const double *late, uint64_t nofence,
     if (g.now > 0 && fabs(g.now - sum) > 1e-3) CHECK(0, "the parts' own times add up to the whole (%.3f, %.3f)", sum, g.now);
     return g;
 }
+// the window's copy behind a frame: it waits for the screen's image (image: when that comes); mark: an empty submission with a fence behind it
+static void copy(queue *q, double at, double image, double blit, int mark) { double b = fmax(q->end, fmax(at, image)), w; q->end = b + blit; if (!mark) return; q->saw = fmax(q->saw, q->end); ft_part p = { .handed = MS(at), .mark = 1 }; double ms = ft_end(&q->s, &p, MS(q->saw), 1, &w); if (ms != 0 || w >= 0) CHECK(0, "a mark is no frame's time"); }
 static double work(const frame_t *f) { double w = 0; for (int i = 0; i < f->n; i++) w += f->work[i]; return w; }
 static frame_t even(double start, double step, double each, int n) { frame_t f = { .n = n }; for (int i = 0; i < n; i++) { f.at[i] = start + step * i; f.work[i] = each; } return f; }
 static double rnd(double a, double b) { return a + (b - a) * (rand() / (double)RAND_MAX); }
@@ -48,6 +51,13 @@ int main(void) {
     {   // a frame that was never finished (the driver refused its last part): its parts are not the next one's
         queue q = { 0 }; frame_t f = even(100, 1, 6, 5); q.sub++; for (int i = 0; i < 3; i++) { double w; ft_part p = ft_handed(&q.o, q.sub, 0, MS(f.at[i]), 0); q.end = 106 + 6 * i; ft_end(&q.s, &p, MS(q.end), 1, &w); }
         f = even(200, 1, 6, 5); got g = run(&q, &f, NULL, 0, 0); CHECK(fabs(g.now - 30) < 1e-3, "a frame given up halfway: the next one %.2f of 30", g.now); }
+    for (int mark = 0; mark < 2; mark++) {   // a screen that gives an image back every 66.7 ms (touch protection over the game): the copy waits for it, and the next frame, handed over long before, behind the copy
+        queue q = { 0 }; got g; double sum = 0; for (int i = 0; i < 20; i++) { frame_t f = even((i + 1) * 66.7 - 30, 1, 10, 2); g = run(&q, &f, NULL, 0, 0); copy(&q, (i + 1) * 66.7 - 28, (i + 2) * 66.7, 0.5, mark); if (i) sum = fmax(sum, g.now); }
+        if (mark) CHECK(fabs(g.now - 20) < 1e-3 && sum < 20.001, "a frame behind a copy that waits for the screen: %.2f ms of 20", g.now); else CHECK(g.now > 45, "  (without the mark: %.2f)", g.now);
+        CHECK(ss_slow(66.7, 45, g.now, 33.3) == mark, mark ? "the slow screen is seen for what it is" : "  (and the screen is not taken for slow: the fault)"); }
+    {   // a mark between the parts of an open submission, sent from another thread: both parts stay its own
+        queue q = { 0 }; double w1, w2; ft_part a = ft_handed(&q.o, 1, 0, MS(0), 0), m = { .handed = MS(1), .mark = 1 }, b = ft_handed(&q.o, 1, 0, MS(2), 1); ft_end(&q.s, &a, MS(6), 1, &w1); ft_end(&q.s, &m, MS(50), 1, &w2); ft_end(&q.s, &b, MS(54), 1, &w1);
+        CHECK(fabs(w1 - 10) < 1e-3, "a copy between two parts of a frame: %.2f ms of 10", w1); }
     {   // anything: 1 to 40 parts, gaps or none, the thread seeing each end up to 1 ms late. The number may be off by that lateness, never by a part's work
         srand(7); queue q = { 0 }; double t = 0, up = 0, down = 0, olds = 0, truth = 0;
         for (int i = 0; i < 20000; i++) { frame_t f = { .n = 1 + rand() % 40 }; double late[MAXP]; for (int k = 0; k < f.n; k++) { t += rnd(0, 1) < 0.5 ? rnd(0, 0.3) : rnd(0, 2); f.at[k] = t; f.work[k] = rnd(0.05, 1.5); late[k] = rnd(0, 1); }

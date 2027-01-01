@@ -1,4 +1,4 @@
-// Step trace (DM_STEP_TRACE=1, off by default; fable-game-deep.md S-0): what Sword / Shield 1.3.2 measure of their own frame, the numbers their step chooser takes,
+// Step trace (DM_STEP_TRACE=1, off by default; game thread notes S-0): what Sword / Shield 1.3.2 measure of their own frame, the numbers their step chooser takes,
 //   and the present interval they ask for, logged once a second. Nothing is written to the game. It settles which host waits the game counts as its work, what its
 //   measure would be without them, and whether its 16.7 ms step (index 0 of the table main+0x203eeb0) is reachable untouched.
 // What the game does (checked in both mains, 2026-11-24): the frame end main+0x5ea110 (this = the graphics system object G, the pointer in main's bss main+0x2636738,

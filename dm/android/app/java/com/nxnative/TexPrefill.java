@@ -11,9 +11,9 @@ final class TexPrefill {
     static String known(String line, boolean pkg) { String[] w = words(line); return w.length > 1 && w[1].equals(pkg ? "package" : "stock") ? w[0] : ""; }
 
     // gpu: known(); pkg: a driver package chosen; format: the player's Texture format, DM_VK_BC_TRANSCODE ("" Auto, "on" Compact, "off" Full decode); done: the setup's
-    // marker, prefill.done ("" none, else "<version> <result>"); snapdragon: Qualcomm made the chip; test: the engine's switches that hide a GPU's BC textures
+    // marker, prefill.done ("" none, else "<version> <result>"; "decode": left out because the phone's own driver decodes, "left": although the engine converts, not asked again); snapdragon: Qualcomm made the chip; test: the engine's switches that hide a GPU's BC textures
     static int decide(String gpu, boolean pkg, String format, String done, String version, boolean snapdragon, boolean test) {
-        boolean compact = format.equals("on"); int unread = pkg ? NOTHING : REMOVE;   // (with a package chosen the pack may be the phone's own driver's: it stays)
+        boolean compact = !format.isEmpty() && !format.equals("off"); int unread = pkg ? NOTHING : REMOVE;   // (with a package chosen the pack may be the phone's own driver's: it stays)
         if (gpu.equals("native") && !test) return unread;
         if (format.equals("off")) return NOTHING;   // (Full decode reads none, but the player may switch back: the pack stays)
         if (gpu.equals("decode") && !compact) return unread;

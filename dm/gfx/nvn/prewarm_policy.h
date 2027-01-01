@@ -1,4 +1,4 @@
-// The prewarm's rules that need no GPU (nvn_vk.c prewarm_*), kept apart so tests/t_prewarm.c can run them on a PC (perf-1124 fable-loads.md S3 / S4):
+// The prewarm's rules that need no GPU (nvn_vk.c prewarm_*), kept apart so tests/t_prewarm.c can run them on a PC (perf-1124 loads notes S3 / S4):
 //   - the stamp: what a complete prewarm leaves beside the pipeline cache (<DM_VK_PCACHE>.stamp), so the next start knows every listed pipeline is in the
 //     driver's cache and need not hold the game (S3). Any change of the lists, the cache, the driver, the app, the shader set or the shader rewrites differs;
 //   - the hold: DM_VK_PREWARM_HOLD=all | none | <count> (the first <count> list entries);

@@ -127,7 +127,7 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 | --- | --- |
 | **Adreno 7xx–8xx** (Snapdragon 8 Gen 1 and later) | Plays. Locked 30 fps in the field on Adreno 830. |
 | **Older Adreno** | Untested. Expect to need Low graphics. |
-| **Mali** | Untested by us. The game's textures are converted to a format Mali can read during setup. If you see missing or broken objects, try the **PanVK** driver. |
+| **Mali** | Untested by us. On most Malis, setup converts the game's textures to a format the GPU can read; a Mali-G615 on a driver before r49 reads them another way. If you see missing or broken objects, try the **PanVK** driver. |
 | **Xclipse** | Untested by us. Awaiting reports. |
 | **PowerVR** | Untested. Awaiting reports. |
 

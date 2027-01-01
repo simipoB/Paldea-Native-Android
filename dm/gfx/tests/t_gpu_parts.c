@@ -3,6 +3,7 @@
 //   - a heavy part, and a light last one the CPU hands over while the GPU still works on it: the time of both (until 12-31 the fences gave the time since the last hand-over),
 //   - parts with the CPU busy between them: the parts' work, not the time the GPU waited,
 //   - texture uploads sent ahead of their frame count too,
+//   - a frame behind the window's copy: its own work, not what the copy waited for (until 12-31 the fences counted it in; nr_gpu_time_mark),
 //   - with timestamps nothing is new: no part has a fence, no submission is added, no thread runs; with fences each part has its own, and none is added either.
 // t_gpu_parts.sh
 #include "../native/nr_core.c"
@@ -36,6 +37,14 @@ static double frames(const char *what, int n, const int *k, double gap, int up, 
     for (int i = 0; i < 9; i++) { if (gap > 0) { g_count = 0; b = frame(1, &one, 0, 0, &x, &y); g_count = 1; } g[i] = frame(n, k, gap * b, up, &w[i], &p[i]); u[i] = b > 0 ? g[i] / b : 0; }
     double a = med(g, 9), c = med(p, 9); *wall = med(w, 9); g_units = med(u, 9); printf("  %s: %.2f ms (the frame's sum %.2f; %.2f from the first hand-over to the end)\n", what, a, c, *wall); CHECK(c > 0.6 * a && c < 1.4 * a, "the frame's sum says the same"); return a;
 }
+// the window's copy, sent as nr_api.c present_body sends it; k units of work stand for its wait for the screen's image
+static VkFence g_cf; static void window_copy(int k) {
+    static VkCommandPool pool; static VkCommandBuffer cb; if (!pool) { VkCommandPoolCreateInfo pi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = N.qf }; nrv.vkCreateCommandPool(N.dev, &pi, NULL, &pool);
+        VkCommandBufferAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 }; nrv.vkAllocateCommandBuffers(N.dev, &ai, &cb); VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; nrv.vkCreateFence(N.dev, &fi, NULL, &g_cf); }
+    VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; nrv.vkResetCommandPool(N.dev, pool, 0); nrv.vkBeginCommandBuffer(cb, &bi); nr_barrier_all(cb); work(cb, k * unit_k); nrv.vkEndCommandBuffer(cb);
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb }; pthread_mutex_lock(&g_nr_qmu); nrv.vkQueueSubmit(N.q, 1, &si, g_cf); pthread_mutex_unlock(&g_nr_qmu); nr_gpu_time_mark(); }
+static void behind_copy(double *units, double *wall) {   // the median of nine frames of one unit, each behind a copy of eight, in units of a frame alone
+    double u[9], v[9], w, p; int one = 1; for (int i = 0; i < 9; i++) { double b = frame(1, &one, 0, 0, &w, &p); window_copy(8); double a = frame(1, &one, 0, 0, &w, &p); nrv.vkWaitForFences(N.dev, 1, &g_cf, VK_TRUE, UINT64_MAX); nrv.vkResetFences(N.dev, 1, &g_cf); u[i] = a / b; v[i] = w / b; } *units = med(u, 9); *wall = med(v, 9); }
 int main(void) {
     nr_init(); if (!N.dev) { puts("no device"); return 2; }
     const char *pe = getenv("DM_NR_GPUTIME_PARTS"); int fences = gputime_mode() == 2, old = pe && !strcmp(pe, "0"); printf("== %s%s\n", fences ? "from fences" : "from timestamps", fences && old ? ", the last part alone (the switch)" : "");
@@ -46,6 +55,9 @@ int main(void) {
       CHECK(g_sent == 9 * (fences ? 3 : 2) && g_empty == (fences ? 9 : 0), "submissions a frame: %.1f, empty ones %.1f", g_sent / 9.0, g_empty / 9.0); CHECK(g_fenced == 9 * (fences ? old ? 2 : 3 : 1), "fences a frame: %.1f", g_fenced / 9.0););
     TRIES(int k[4] = { 1, 1, 1, 1 }; double a = frames("four parts of 1 unit, the CPU busy for three between them", 4, k, 3, 0, &w); if (fences && old) CHECK(g_units < 2, "the last part's alone, as before: %.1f units of 4", g_units); else CHECK(g_units > 2.6 && g_units < 6.5 && a < 0.65 * w, "the four units (%.1f), not the waiting (%.2f of %.2f in all)", g_units, a, w););
     TRIES(int k[2] = { 6, 1 }; double a = frames("uploads of 6 units ahead of a frame of 1, handed over after half of them", 2, k, 3, 1, &w); if (fences && old) CHECK(a < 0.8 * w, "only since the frame's own hand-over, as before: %.2f of %.2f", a, w); else if (fences) CHECK(a > 0.75 * w && a < 1.2 * w, "the uploads are in it: %.2f of %.2f", a, w););
+    { const char *me = getenv("DM_NR_GPUTIME_MARK"); int mark = !(me && !strcmp(me, "0"));
+      TRIES(double u; double v; g_sent = g_empty = 0; behind_copy(&u, &v); if (fences && !mark) CHECK(u > 5, "a frame of one unit behind the window's copy: %.1f units, the copy's wait in it, as before", u); else CHECK(u > 0.5 && u < 2.5 && v > 5, "a frame of one unit behind the window's copy: %.1f units of the %.1f until it was through", u, v);
+            CHECK(g_empty == (fences ? mark ? 27 : 18 : 0), "empty submissions: %d in nine times two frames and a copy", g_empty);); }
     if (!fences) CHECK(!FT.on, "no thread was started");
     TRIES(int k[24]; for (int i = 0; i < 24; i++) k[i] = 1; unit_k = 1; double a = frames("24 small parts", 24, k, 0, 0, &w); if (!(fences && old)) CHECK(a > 0.6 * w && a < 1.3 * w, "all of them: %.2f of %.2f", a, w););
     printf("%s\n", fails ? "SUMMARY: FAILED" : "SUMMARY: all right"); return fails != 0;

@@ -169,6 +169,7 @@ static uint64_t want_frame_ns(void) {
     int lf = &dm_fps_live ? __atomic_load_n(&dm_fps_live, __ATOMIC_RELAXED) : 0, fps = lf ? lf : nr_fps_target();
     return 1000000000ull / (uint64_t)(fps > 0 ? fps : 30);
 }
+double nr_frame_held_ms(void) { return want_frame_ns() / 1e6; }   // (how long each frame is shown for now: 33.3 while 60 is chosen and every frame is held for two refreshes)
 // The gate's phase from what the frames did (12-08): the present thread notes each frame's fence at its gate (busy: the GPU not done when the frame is handed
 //   over, so it can miss its refresh). Every 60 presents: over 10 % busy with over 5 % of the frames shown unevenly (nr_api.c display timing) moves the grid one
 //   refresh later; a clean window (none busy, under 1 % uneven) after the hold tries one refresh earlier (less delay), and a failed try doubles the hold
@@ -553,7 +554,7 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
     uint64_t sp = (timed || gate) && nshow > 1 ? g_iv / (uint64_t)nshow : 0;
     pthread_mutex_lock(&g_nr_qmu);
     W.after[s] = nr_last_fence(); nrv.vkQueueSubmit(N.q, 1, &si, W.fence[s]);
-    pthread_mutex_unlock(&g_nr_qmu);
+    pthread_mutex_unlock(&g_nr_qmu); nr_gpu_time_mark();   // (this copy waits for the screen's image: not the next frame's GPU time)
     r = VK_SUCCESS;
     for (int j = 0; j < nshow && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR); j++) {
         pjob jb = { .idx = order[j], .sem = ssem[j], .timed = timed, .pt = pt, .gate = gate ? gate + (uint64_t)j * sp : 0, .f = W.fence[s], .iv = g_iv, .r = g_gate_r };

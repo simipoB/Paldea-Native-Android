@@ -41,7 +41,7 @@ While recording, each submission first waits for the one before (so memory read 
 From Windows, write the commands into a script and run it with `wsl bash /mnt/c/.../script.sh` (Git Bash rewrites `/mnt/c` paths).
 
 ```bash
-cd /mnt/c/Users/daniel/galar-golden/dm/pc
+cd dm/pc
 bash build.sh                       # Sword / Shield engine (GAME=01008DB008C2C000): out/pc-01008DB008C2C000/{libnvnvk.a,golden_play,golden_synth}
 bash build.sh GAME=01008F6008C5E000 # Scarlet / Violet engine
 cd ../gfx/golden

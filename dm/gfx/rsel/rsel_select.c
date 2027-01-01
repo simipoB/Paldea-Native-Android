@@ -130,13 +130,13 @@ void mtl_alloc_stats(uint64_t *a, uint64_t *b, int *n) {
 void vk_mtl_args_stats(uint64_t *enc, uint64_t *reuse);
 void nr_args_stats(uint64_t *enc, uint64_t *reuse) __attribute__((weak));
 void mtl_args_stats(uint64_t *enc, uint64_t *reuse) {
-    if (rsel_native()) { if (nr_args_stats) nr_args_stats(enc, reuse); return; }
+    if (rsel_native()) { *enc = *reuse = 0; if (nr_args_stats) nr_args_stats(enc, reuse); return; }
     vk_mtl_args_stats(enc, reuse);
 }
 void vk_mtl_bw(uint64_t *load, uint64_t *store, uint64_t *full);
 void nr_bw(uint64_t *load, uint64_t *store, uint64_t *full) __attribute__((weak));
 void mtl_bw(uint64_t *load, uint64_t *store, uint64_t *full) {
-    if (rsel_native()) { if (nr_bw) nr_bw(load, store, full); return; }
+    if (rsel_native()) { *load = *store = *full = 0; if (nr_bw) nr_bw(load, store, full); return; }
     vk_mtl_bw(load, store, full);
 }
 void vk_mtl_create_ns(uint64_t *lib, uint64_t *pso);
@@ -346,7 +346,7 @@ void mtl_shader_seen(const uint8_t key[8], const void *control, const void *code
 void vk_mtl_stats(uint64_t *passes, uint64_t *draws);
 void nr_stats(uint64_t *passes, uint64_t *draws) __attribute__((weak));
 void mtl_stats(uint64_t *passes, uint64_t *draws) {
-    if (rsel_native()) { if (nr_stats) nr_stats(passes, draws); return; }
+    if (rsel_native()) { *passes = *draws = 0; if (nr_stats) nr_stats(passes, draws); return; }
     vk_mtl_stats(passes, draws);
 }
 void vk_mtl_sub_begin(void);
@@ -430,7 +430,7 @@ uint64_t mtl_upload_ns_take(void) {
 void vk_mtl_use_stats(uint64_t *call, uint64_t *skip);
 void nr_use_stats(uint64_t *call, uint64_t *skip) __attribute__((weak));
 void mtl_use_stats(uint64_t *call, uint64_t *skip) {
-    if (rsel_native()) { if (nr_use_stats) nr_use_stats(call, skip); return; }
+    if (rsel_native()) { *call = *skip = 0; if (nr_use_stats) nr_use_stats(call, skip); return; }
     vk_mtl_use_stats(call, skip);
 }
 int vk_mtl_wait(uint64_t fence, uint64_t timeout_ns);

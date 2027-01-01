@@ -674,7 +674,7 @@ static void *pre_main(void *a) {
             int made = 0;
             if (!x) { if ((x = img_make(t, cb))) { x->next = g_imgs[h]; g_imgs[h] = x; made = 1; } }   // (made here: its first layout and clear go in this batch)
             int take = x && x->img && !x->bview && !x->gpu && !x->pre && (made || !x->uploaded);
-            if (take) x->pre = 1;
+            if (take) { pre_used(x); x->pre = 1; }   // (made again before its first draw: its bytes are on the budget from the time before. Until 12-31 they stayed there for good, and with the budget full every texture waited for its first draw)
             pthread_mutex_unlock(&g_tmu);
             if (!take) { __atomic_add_fetch(&g_pre_skip, 1, __ATOMIC_RELAXED); continue; }   // (drawn already, or the GPU's: its first use took it)
             if (reup_on() && t->L.size) { nvn_dirty_protect(t->mem, t->L.size); x->stamp = x->seen = nvn_dirty_now(); x->span = nvn_dirty_span(t->mem, t->L.size); }   // (before the read, as nr_img_ready)
@@ -1176,17 +1176,47 @@ static double res_whole(void) {   // (what a frame may take, the heat not counte
     if (b0 < 0) { const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"), *cp = getenv("DM_FPS_CAP"); double v = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); b0 = v < 4 ? 33.3 : v; }
     return b0;
 }
+extern double nr_frame_held_ms(void) __attribute__((weak)); extern _Atomic uint64_t g_nvn_game_work_avg_ns __attribute__((weak)); extern _Atomic uint64_t g_nvn_step_wait __attribute__((weak));   // (nr_api.c; gfx_state.c: the game's own work a frame; nvn_frame.c)
+// 60 chosen and not reached: frames that do not fit in one refresh are each shown for two (nvn_frame.c, nvn_fstep.h) and the clocks go down with the longer frame: three quarters of its 33 ms is
+//   what they aim at, and what the GPU takes then, whatever the picture. Against 16.7 every picture looked too slow, the smallest too, and 60 came no nearer. So the frame that is shown counts.
+//   Smaller for the sake of 60 only where that can bring it back: the game's own work short enough, and the smallest picture within what the way back asks for: 85 % of a refresh, thirty frames
+//   in a row (FSTEP_FIT, FSTEP_RUN), so 78 % on average. That is asked of the time the GPU takes now: where its clocks go down with a smaller picture it stays as long, and the next check says
+//   no. So for 45 s after 60 was lost; later only where the GPU is quicker than such clocks make it (they are at their lowest, or held high). DM_NR_RES_HELD=0: against 16.7 always, as before
+typedef struct { int left, slow, held; } res_try;   // (checks left of the 45 s; the game's own work takes too long for 60; checks since 60 was lost, under 0: since it is back)
+static void res_back(res_try *s, int left, int n) { if (s->held > 0) s->held = 0; if (--s->held <= -n) { s->left = left; s->held = -n; } }   // (60 fps: after n checks of it the 45 s count anew. A try that failed is no 60)
+static double res_hold(double whole) {   // how long each frame is shown for while 60 is chosen and not reached; 0: it is, or 30 was chosen
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_RES_HELD"); on = !(e && !strcmp(e, "0")) && !getenv("DM_NR_RES_BUDGET"); }
+    double h = on && whole < 26 && nr_frame_held_ms ? nr_frame_held_ms() : 0; return h > 1.25 * whole ? h : 0;
+}
+static uint64_t res_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static int res_hold_wait(void) { uint64_t t = &g_nvn_step_wait ? atomic_load(&g_nvn_step_wait) : 0; return t && res_now() < t; }   // (60 is tried again in a moment with the picture as it is: nvn_fstep.h)
+static int res_for60(res_try *s, double avg, double whole, double held, double now, double least) {   // 1: a smaller picture may bring 60 back. now, least: what is drawn, and the least that may be, of the full width
+    double gpu = avg * (0.3 + 0.7 * least * least) / (0.3 + 0.7 * now * now), cpu = &g_nvn_game_work_avg_ns ? atomic_load(&g_nvn_game_work_avg_ns) / 1e6 : 0;
+    s->held = 1; s->slow = cpu > (s->slow ? 0.75 : 0.85) * whole; int can = !s->slow && gpu <= 0.78 * whole;
+    s->left = can && s->left > 0 ? s->left - 1 : 0; return can && (s->left > 0 || avg < 0.64 * held);
+}
+static double res_held(double avg, double whole, float share) {   // what a frame is judged against; share: of the full width the game's own level leaves
+    enum { N45 = 24 }; static res_try s = { .left = N45 }; static int was, said; double held = res_hold(whole), use = whole;   // (checks of 60 frames)
+    if (!held) res_back(&s, N45, 2);
+    else use = res_for60(&s, avg, whole, held, share * g_res_cur, share * nr_res_floor()) ? 0.78 / 0.9 * whole : held;   // (too slow is over 90 % of it: smaller until 78 % of the refresh are enough)
+    int now = use > whole; if (now != was && said < 40) { said++; NLOG(now ? "resolution scale: %.1f ms a frame is not reached and each is shown for %.1f: judged against that, no smaller for nothing" : "resolution scale: judged against %.1f ms a frame again (each is shown for %.1f)", whole, held > 0 ? held : whole); }
+    was = now; return use;
+}
 // ---------- A game with an automatic resolution of its own (Scarlet / Violet: host/pal_res.c judges its levels). Every frame it leaves its level to the GPU's time it says so here, and this one
 //   stands aside at the settings' scale: both judged the same GPU time, and each took the other's step for its own. At the game's lowest level this one goes on below it, and the game's level
 //   waits there until this one is back (nr_res_limits). Half a second without a word and it is ours again ----------
 static _Atomic uint64_t g_game_ns; static _Atomic float g_game_share = 1.0f; static _Atomic int g_game_low;
-static uint64_t res_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 void nr_res_game(float share, int lowest) { atomic_store(&g_game_share, share); atomic_store(&g_game_low, lowest); atomic_store(&g_game_ns, res_now()); }
 static int res_game_on(void) { uint64_t t = atomic_load(&g_game_ns), n; return t && ((n = res_now()) < t || n - t < 500000000ull); }
 float nr_res_total(void) { return nr_res_scale() * (res_game_on() ? atomic_load(&g_game_share) : 1.0f); }   // (what the 3D is drawn at, of its full width, both counted)
-float nr_res_heat_left(void) { return atomic_load(&g_res_heat); }
-// what the game's judge is given: the frame's budget (the heat apart: nr_res_heat_left). 0: this renderer is still on its way to the settings' scale
-int nr_res_limits(double *budget) { *budget = res_whole(); return !__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) || nr_res_scale() > set_top() - 0.001f; }
+float nr_res_heat_left(void) { return __atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) ? atomic_load(&g_res_heat) : 1; }   // (a percentage the player holds: nothing is taken from it for the heat)
+// what the game's judge is given, once a frame: the frame's budget (the heat apart: nr_res_heat_left). 0: wait, this renderer is still on its way to the settings' scale, or 60 is tried again in a moment.
+//   60 chosen and not reached: as res_held, smaller where that may bring 60 back (82 % of the refresh: its judge goes down over 95 % of what it is given), else by the longer frame
+int nr_res_limits(double *budget) {
+    enum { N45 = 1350 }; static res_try s = { .left = N45 }; static double avg; int autom = __atomic_load_n(&g_res_auto, __ATOMIC_RELAXED); double w = *budget = res_whole(), held = res_hold(w), g = nr_gpu_last_ms(); if (g > 0 && g < 1000) avg = avg > 0 ? avg + (g - avg) / 16 : g;
+    if (!held) res_back(&s, N45, 120); else *budget = res_for60(&s, avg, w, held, nr_res_total(), 0.65 * (autom ? nr_res_floor() : nr_res_scale())) ? 0.82 * w : held;   // (0.65: the game's lowest level, the automatic scale goes on below it)
+    return !res_hold_wait() && (!autom || nr_res_scale() > set_top() - 0.001f);
+}
 // The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
 //   (Infinix GT 20 Pro, panvk v1.1.9, 12-17) lost the GPU in battle twice, 20 and 110 frames after auto stepped from 70 to 60 %, after a whole battle at 70 %;
 //   the same floor here (12-17). DM_NR_RES_MALI_MIN in env.txt sets the Mali floor (0.25 .. 1). Also android_main.c nr_auto_floor; before the device: DM_NR_RES_MIN
@@ -1207,7 +1237,7 @@ float nr_res_floor(void) {
 }
 // One check by nr_res_judge.h: the GPU's average against the whole frame
 static void res_judged(double avg, double whole, int uneven, float heat) {
-    double aim = dm_clock_target_ms ? dm_clock_target_ms() : 0; if (aim > whole) aim = 0;   // (60 wanted, 30 held: the clocks follow the longer frame, and to be as quick as that says nothing about 60)
+    double aim = dm_clock_target_ms ? dm_clock_target_ms() : 0; if (aim > whole) aim = 0;   // (smaller for the sake of 60, res_held: to be as quick as the clocks of the longer frame says nothing about 60)
     rj_in in = { .avg = avg, .whole = whole, .target = aim, .cur = g_res_cur, .top = set_top(), .floor = nr_res_floor(), .heat = heat, .uneven = uneven };
     res_judge was = g_rj; int why; float want = rj_step(&g_rj, &in, &why);
     if ((why == RJ_SLOW || why == RJ_UNEVEN) && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, whole); g_shadow_half = 1; g_rj = was; g_rj.cool = 1; g_rj.up_ok = 0; return; }
@@ -1236,6 +1266,7 @@ void nr_res_frame(void) {
         if (!atomic_load(&g_game_low)) { sum = 0; n = up_ok = cool = 0; g_shadow_half = 0; g_rj = (res_judge){ 0 }; float top = set_top();
             if (g_res_cur < top - 0.001f) { if (atomic_load(&g_rp.state) == 0) NLOG("resolution scale: the game's own levels are judged now: back to %d %%", (int)(top * 100 + 0.5f)); res_request(top); }
             return; } }
+    if (res_hold_wait()) { sum = 0; n = 0; return; }
     double g = nr_gpu_last_ms(); if (g > 0 && g < 1000) { sum += g; n++; }
     if (n < 60) return;
     double avg = sum / n; sum = 0; n = 0;
@@ -1246,7 +1277,7 @@ void nr_res_frame(void) {
                                            : "the rule before 12-31 (DM_NR_RES_JUDGE=0): heat narrows the budget, up only under 60 % of it"); }
     if (!judge && cool > 0) { cool--; return; }
     float heat = game ? 1 : atomic_load(&g_res_heat);   // (under the game's lowest level: its level counts the heat)
-    double budget = res_whole() * (judge ? 1 : heat);
+    double budget = judge ? res_held(avg, res_whole(), game ? atomic_load(&g_game_share) : 1) : res_whole() * heat;
     if (!game && left > 0) { float to = left, d = g_res_cur; left = 0;   // (just after the game's own: straight to about what it needed, not 10 % at a time)
         for (int i = 0; i < RJ_N; i++) if (RES_STEPS[i] < d - 0.02f && RES_STEPS[i] >= to - 0.03f && RES_STEPS[i] >= nr_res_floor() - 0.001f) d = RES_STEPS[i];
         if (avg > 0.9 * budget && d < g_res_cur) { NLOG("resolution scale: the game's own levels are not judged any more, GPU %.1f ms of %.1f: %d %%, as they had it", avg, budget, (int)(d * 100 + 0.5f)); res_request(d); g_rj.cool = cool = 1; return; } }

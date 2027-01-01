@@ -683,6 +683,7 @@ static int ft_parts_on(void) { static int v = -1; if (v < 0) { const char *e = g
 // The GPU's time per submission: timestamps around it (1), on by default, as auto resolution (nr_res_frame) and the game layer's pacing (mtl_gpu_ms) steer by it;
 //   on Mali and PowerVR the older engine took no timestamps (vk_quirks.h Q_GPU_TIME_OFF: least trustworthy around a tiler's work; DM_VK_GPU_TIME=0 / 1 decides, as
 //   there): those measure it from fences instead (2: fence_time below). DM_NR_GPUTIME=0: neither (0)
+static int ft_mark_on(void);
 static int gputime_mode(void) {
     static int m = -1; if (m >= 0) return m;
     const char *e = getenv("DM_NR_GPUTIME"), *gt = getenv("DM_VK_GPU_TIME");
@@ -690,7 +691,7 @@ static int gputime_mode(void) {
     int off = nr_qnote(Q_GPU_TIME_OFF, gt && *gt ? atoi(gt) == 0 : nr_q(Q_GPU_TIME_OFF), gt && *gt ? nr_q_envsrc("DM_VK_GPU_TIME") : 0);
     m = !off && N.props.limits.timestampPeriod > 0 ? 1 : 2;
     if (m == 2) NLOG("gpu time from fences, not timestamps (%s): each submission's end seen by a thread of its own, %s", off ? (gt && *gt ? "DM_VK_GPU_TIME=0" : "Q_GPU_TIME_OFF: this driver's timestamps are not trusted") : "no timestamps on this device",
-        ft_parts_on() ? "one sent in parts part by part" : "of one sent in parts the last alone (DM_NR_GPUTIME_PARTS=0)");
+        ft_parts_on() ? "one sent in parts part by part" : "of one sent in parts the last alone (DM_NR_GPUTIME_PARTS=0)"); if (m == 2) NLOG("gpu time from fences: the wait for the screen's image %s", ft_mark_on() ? "left out" : "counted in (DM_NR_GPUTIME_MARK=0)");
     return m;
 }
 static void fence_time_push(uint64_t frame);
@@ -742,38 +743,49 @@ double nr_gpu_last_ms(void) { return g_gpu_last; }
 //   more than the work itself when the queue ran dry, as the submission's own wait is counted). The same nr_frame_gpu_add / g_gpu_last the timestamps feed.
 //   12-31: a part sent ahead of its submission's last (nr_sub_split, nr_pre_uploaded) goes out with such a fence too, and the parts are added up (nr_fence_time.h) ----------
 enum { FT_N = 64 };
-static struct { pthread_mutex_t mu; pthread_cond_t cv; VkFence f[FT_N]; ft_part p[FT_N]; int head, tail, n, on; ft_open open; } FT = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
+static struct { pthread_mutex_t mu; pthread_cond_t cv; VkFence f[FT_N]; ft_part p[FT_N]; int head, tail, n, on; ft_open open; pthread_mutex_t one; } FT = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .one = PTHREAD_MUTEX_INITIALIZER };
+//   (one: one hand-over at a time, so the fences stand in the queue's own order. The submissions come under g_smu, the mark behind the window's copy does not)
 static uint64_t ft_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static void *ft_main(void *arg) {
     (void)arg; ft_sum sum = { 0 };
     for (;;) {
         pthread_mutex_lock(&FT.mu); while (!FT.n) pthread_cond_wait(&FT.cv, &FT.mu);
         int k = FT.tail; VkFence f = FT.f[k]; ft_part p = FT.p[k]; pthread_mutex_unlock(&FT.mu);
-        VkResult r = nrv.vkWaitForFences(N.dev, 1, &f, VK_TRUE, 5000000000ull); uint64_t done = ft_now();
+        VkResult r; int late = 0; while ((r = nrv.vkWaitForFences(N.dev, 1, &f, VK_TRUE, 5000000000ull)) == VK_TIMEOUT) late = 1;   // (waited for to its end: the GPU is still to signal it, and the ring hands it out again)
+        uint64_t done = ft_now();
         if (r == VK_ERROR_DEVICE_LOST) nr_device_lost("timing a submission", r);
-        double whole, ms = ft_end(&sum, &p, done, r == VK_SUCCESS, &whole); if (ms > 0) nr_frame_gpu_add(p.frame, ms); if (whole > 0) g_gpu_last = whole;
-        nr_frame_gpu_pending(p.frame, -1);
+        double whole, ms = ft_end(&sum, &p, done, r == VK_SUCCESS && !late, &whole); if (ms > 0) nr_frame_gpu_add(p.frame, ms); if (whole > 0) g_gpu_last = whole;
+        if (!p.mark) nr_frame_gpu_pending(p.frame, -1);
         pthread_mutex_lock(&FT.mu); FT.tail = (FT.tail + 1) % FT_N; FT.n--; pthread_cond_broadcast(&FT.cv); pthread_mutex_unlock(&FT.mu); }
     return NULL;
 }
 // What is handed over now, with the next free fence: a part (si; its hand-over counts from before the call), or the empty submission behind the last one
-static VkResult ft_submit(const VkSubmitInfo *si, uint64_t frame) {
+static VkResult ft_hand(const VkSubmitInfo *si, uint64_t frame, int mark) {
     pthread_mutex_lock(&FT.mu);
     if (!FT.on) { FT.on = -1; VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; int ok = 1;
         for (int i = 0; i < FT_N && ok; i++) ok = !nrv.vkCreateFence(N.dev, &fi, NULL, &FT.f[i]);
         pthread_t t; if (ok && !pthread_create(&t, NULL, ft_main, NULL)) { pthread_detach(t); FT.on = 1; } else NLOG("[RED] gpu time from fences: not started"); }
-    int k = FT.on < 0 || FT.n == FT_N ? -1 : FT.head; pthread_mutex_unlock(&FT.mu);   // (-1: the thread behind. A last part is not measured then, another is with the part after it. The head moves here alone: g_smu)
+    int k = FT.on < 0 || FT.n == FT_N ? -1 : FT.head; pthread_mutex_unlock(&FT.mu);   // (-1: the thread behind. A last part is not measured then, another is with the part after it. The head moves here alone: FT.one)
     if (k < 0 && !si) return VK_SUCCESS;
     VkFence f = k < 0 ? VK_NULL_HANDLE : FT.f[k];
-    if (f) { nrv.vkResetFences(N.dev, 1, &f); nr_frame_gpu_pending(frame, 1); }
+    if (f) { nrv.vkResetFences(N.dev, 1, &f); if (!mark) nr_frame_gpu_pending(frame, 1); }
     uint64_t t = ft_now();
     pthread_mutex_lock(&g_nr_qmu); VkResult r = nrv.vkQueueSubmit(N.q, si ? 1 : 0, si, f); pthread_mutex_unlock(&g_nr_qmu);
     if (!f) { ft_unseen(&FT.open, g_nr_subgen, t); return r; }
-    if (r) { nr_frame_gpu_pending(frame, -1); return r; }
-    pthread_mutex_lock(&FT.mu); FT.p[k] = ft_handed(&FT.open, g_nr_subgen, frame, t, !si); FT.head = (k + 1) % FT_N; FT.n++; pthread_cond_signal(&FT.cv); pthread_mutex_unlock(&FT.mu);
+    if (r) { if (!mark) nr_frame_gpu_pending(frame, -1); return r; }
+    pthread_mutex_lock(&FT.mu); FT.p[k] = mark ? (ft_part){ .handed = t, .mark = 1 } : ft_handed(&FT.open, g_nr_subgen, frame, t, !si); FT.head = (k + 1) % FT_N; FT.n++; pthread_cond_signal(&FT.cv); pthread_mutex_unlock(&FT.mu);
     return r;
 }
+static VkResult ft_submit(const VkSubmitInfo *si, uint64_t frame) { pthread_mutex_lock(&FT.one); VkResult r = ft_hand(si, frame, 0); pthread_mutex_unlock(&FT.one); return r; }
 static void fence_time_push(uint64_t frame) { ft_submit(NULL, frame); }
+// nr_api.c present_body, right behind the window's copy: that one waits on the GPU until the screen gives an image back, and the next submission's time starts when it is through
+//   (nr_fence_time.h). Before 12-31 the rule for slow screens (slow_screen.h: the GPU idle for a third of the frame) never started on Mali and PowerVR, and the automatic resolution
+//   went down for a GPU that only waited. Timestamps do not have the fault. DM_NR_GPUTIME_MARK=0: as before
+static int ft_mark_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_GPUTIME_MARK"); v = !(e && !strcmp(e, "0")); } return v; }
+void nr_gpu_time_mark(void) {
+    if (gputime_mode() != 2 || !ft_mark_on()) return;
+    pthread_mutex_lock(&FT.one); pthread_mutex_lock(&FT.mu); int on = FT.on == 1; pthread_mutex_unlock(&FT.mu); if (on) ft_hand(NULL, 0, 1); pthread_mutex_unlock(&FT.one);   // (not started: nothing was timed yet)
+}
 static VkResult part_submit(const VkSubmitInfo *si, uint64_t frame) {   // a part of a submission: with a fence only where the GPU's time comes from fences
     if (gputime_mode() == 2 && ft_parts_on()) return ft_submit(si, frame);
     pthread_mutex_lock(&g_nr_qmu); VkResult r = nrv.vkQueueSubmit(N.q, 1, si, VK_NULL_HANDLE); pthread_mutex_unlock(&g_nr_qmu); return r;

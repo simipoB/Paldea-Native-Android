@@ -176,6 +176,7 @@ void nr_once_end(VkCommandBuffer cb);
 void nr_once_end_nowait(VkCommandBuffer cb);   // submitted, not waited for (same queue: ordered before every later submission); freed once done
 void nr_sub_begin(void);
 void nr_sub_split(void);
+void nr_gpu_time_mark(void);                  // nr_core.c: behind a submission that waits for something outside the GPU (the window's copy): that wait is no frame's GPU time
 void nr_pre_uploaded(uint64_t bytes); uint64_t nr_upload_split_bytes(void);   // nr_core.c: texture uploads sent to the GPU in parts (DM_NR_UPLOAD_SPLIT_MB)
 uint64_t nr_cur_frame(void); void nr_frame_gpu_pending(uint64_t f, int d);
 void nr_device_lost(const char *where, int r) __attribute__((noreturn));   // nr_core.c: a lost device ends the run (crumbs, crash note)
@@ -241,6 +242,7 @@ float nr_res_total(void);                     // the scale and the game's own le
 int nr_sgsr_on(void) __attribute__((weak));
 nr_img *nr_sgsr_up(VkCommandBuffer cb, nr_img *scaled) __attribute__((weak));
 extern int g_nr_sgsr_bind;                          // a scale other than 1 is possible this run
+double nr_frame_held_ms(void);                // nr_api.c: how long each frame is shown for now, as the last present asked
 void nr_res_frame(void);                      // each frame's end (nr_exec_frame_end): the automatic scale, and objects freed once no frame in flight uses them
 // Reading the pixel under the one drawn (texelFetch at gl_FragCoord), at a resolution scale. The translated shaders take gl_FragCoord to the game's full size and the
 //   coordinates back down, cut to whole numbers both times: at 70 % one column and one row in seven came out one short, so 27 % of the pixels of every full-screen

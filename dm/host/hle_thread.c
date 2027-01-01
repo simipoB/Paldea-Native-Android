@@ -97,7 +97,7 @@ static _Atomic uint64_t g_preempt_n, g_preempt_ns, g_preempt_cap;   // same-core
 static int g_preempt_on;   // DM_PREEMPT, else the game profile's core_preempt (read once in svc_thread_main_init)
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
-// Lock and wait SVC statistics (DM_SVC_STATS=1, off by default; perf-1124 fable-game-deep.md S-1). The S25+ wait profiles put Shield's main thread 1.5-3.5 ms a frame
+// Lock and wait SVC statistics (DM_SVC_STATS=1, off by default; perf-1124 game thread notes S-1). The S25+ wait profiles put Shield's main thread 1.5-3.5 ms a frame
 //   in ArbitrateLock / ArbitrateUnlock and the condition wait, but no log has counts of these SVCs. Counted by kind, for the game's main thread and for all threads; the
 //   time the lock SVCs wait to take G (a try first, so an uncontended take is not timed); and the wake latency, from the waker deciding the wake (wake, holding G) to the
 //   woken thread running again with G (block): the number the DM_SVC_WAKE change is meant to cut. One line every 10 s. Off: one load and a branch per SVC
@@ -124,7 +124,7 @@ static void ss_wake_lat(uint64_t d) {
 static struct { int type; void *obj; } g_h[MAX_H];
 static pthread_key_t g_keythr;
 static uint64_t g_next_id = 0x51;
-// Lock wake path (DM_SVC_WAKE; perf-1124 fable-game-deep.md section 3, item 1). locked (the default until 12-31): one list of all waiting threads, and a woken
+// Lock wake path (DM_SVC_WAKE; perf-1124 game thread notes section 3, item 1). locked (the default until 12-31): one list of all waiting threads, and a woken
 //   thread is signalled while the waker still holds G, so it wakes only to sleep again on G until the waker lets go: two wake-ups per hand-over. The S25+ wait profiles
 //   show the main thread 4-6 % of its frame runnable inside ArbitrateLock and 1-2 % in ArbitrateUnlock. after: (a) ArbitrateUnlock 0x1b, SignalProcessWideKey 0x1d and
 //   SignalToAddress 0x35 queue the threads they wake (up to 16; more are signalled at once) and signal them right after letting G go, so the woken thread finds G free;
@@ -348,7 +348,7 @@ void *dm_on_thread_stack(void *(*fn)(void *), void *a) {
     if (!on || !h || (sp <= h && sp > h - GATE_HOST_SPAN) || !dm_guest_as_contains(sp)) return fn(a);
     return dm_call_on_stack(fn, a, h);
 }
-// Game threads named by the game (fable-loads.md I5): nn::os::SetThreadName puts the name where thr_name reads it (ThreadType+0x1a0 → the name), so the thread's
+// Game threads named by the game (loads notes I5): nn::os::SetThreadName puts the name where thr_name reads it (ThreadType+0x1a0 → the name), so the thread's
 //   kernel name becomes its first 15 characters once the game has named it (FsDecodeThread, JobThread1 ...) instead of "s+350180", the sdk's thread trampoline
 //   every thread shares. No hook is needed: SetThreadName only writes the ThreadType, which the host already reads. Names set after the thread started are
 //   picked up by dm_thread_names_refresh (android_main.c, at a load and before a load profile is written). DM_THREAD_NAMES=0 keeps the entry-point names
@@ -449,7 +449,7 @@ void thr_svc_enter(uint64_t *regs, uint64_t pc, uint32_t num) {
     if (atomic_load_explicit(&t->qos_pending, memory_order_relaxed) && atomic_exchange(&t->qos_pending, 0)) qos_apply(t);
     if (atomic_load(&t->pause_req)) { pthread_mutex_lock(&G); if (t->pause_req && !t->paused) { t->paused = 1; pthread_cond_broadcast(&t->pcv); } pthread_mutex_unlock(&G); }
 }
-// Where the game's main thread is (fable-loads.md I2, android_main.c's wait profile, from another thread, no signal): in an SVC or not, which one and the game's
+// Where the game's main thread is (loads notes I2, android_main.c's wait profile, from another thread, no signal): in an SVC or not, which one and the game's
 //   addresses (the SVC's own and the return address of the function holding it). 0 before the main thread is registered
 int dm_main_where(int *in_svc, uint32_t *svc, uint64_t *at, uint64_t *lr) {
     thr_t *t = g_main_thr; if (!t) return 0;

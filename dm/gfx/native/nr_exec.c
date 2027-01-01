@@ -296,6 +296,9 @@ static void outside_(int line) { g_end_line = line; pass_end_(); if (g_ncarry) c
 #define outside() outside_(__LINE__)   // (work that may not run inside a pass: copies, updates, compute; the barriers around it are nr_barrier_all)
 
 uint64_t g_nr_draws_total;   // (nr_sub_split's pacing)
+// What a present's draws are counted by (nvn_frame.c, which adds the game renderer's): where the game's own NVN commands are played here, as in the Switch 2 Edition, every present had none
+//   without it, and play that reads a lot from its files was taken for a loading screen until the reads stopped (load_detect.h)
+void nr_stats(uint64_t *passes, uint64_t *draws); void nr_stats(uint64_t *passes, uint64_t *draws) { *passes = 0; *draws = __atomic_load_n(&g_nr_draws_total, __ATOMIC_RELAXED); }
 uint64_t nr_sub_splits(void);
 void nr_exec_flush(void) { pass_end(); if (g_ncarry) carry_flush(); if (g_bar_pend && g_nr_sub) bar_full(CB()); if (getenv("DM_NR_STATS")) NLOG("submission: %llu draws, %llu skipped, %llu passes kept open, %llu parts sent early, %llu stores left out, %llu misaligned snapshots, %llu multi-draw records; sets %llu reused %llu made %llu pushed, driver blocks %llu reused %llu made, %llu state calls left out, %llu passes ended for a read of their attachment, %llu copies drawn", (unsigned long long)g_draws, (unsigned long long)g_skips, (unsigned long long)g_merged, (unsigned long long)nr_sub_splits(), (unsigned long long)g_st_skipped, (unsigned long long)g_nsnap, (unsigned long long)g_nmdi, (unsigned long long)g_dreuse, (unsigned long long)g_dnew, (unsigned long long)g_dpush, (unsigned long long)g_drvreuse, (unsigned long long)g_drvnew, (unsigned long long)g_dynskip, (unsigned long long)g_hazards, (unsigned long long)g_bd_drawn); }
 // a render target's attachment view: the texture's format (or the view's), the view's level and layers
