@@ -121,6 +121,8 @@ void nr_img_stats(uint64_t *all, uint64_t *targets, uint64_t *ahead); int nr_img
 int nr_pool_has(uint64_t addr, VkDeviceSize *left);                         // nr_core.c: in a pool with GPU memory? (nr_pool_buf without counting it as read)
 void nr_pool_add(const void *mem, uint64_t size);
 void nr_pool_del(const void *mem);
+int nr_pool_del_late(const void *mem); void nr_pool_del_pages(void), nr_pool_late_frame(void);   // (the same without waiting for the GPU, in two steps: nr_core.c)
+int nr_pool_in(uint64_t addr);                      // in a pool with GPU memory at this moment? (nr_core.c; nr_pool_buf without handing anything out)
 int nr_pool_buf(uint64_t addr, VkBuffer *b, VkDeviceSize *off, VkDeviceSize *left);
 // what the GPU reads through a draw's addresses stays inside the pool (DM_NR_IND_BOUND=0: unchecked, as before): of max records of rec bytes, stride apart, in the
 // left bytes from the first, how many fit (0: none, the draw is left out); of count indices of bpi bytes, how many fit
@@ -137,6 +139,7 @@ int nr_pool_own_on(void);                           // DM_NR_POOL_OWN=1
 void nr_pool_fd_dev_exts(const char **dext, uint32_t *n);   // before vkCreateDevice (N.inst, N.pd, N.props set): picks the route, appends its extensions (up to 3)
 int nr_pool_fd_route(void);                                  // 0 none, 1 the driver's memory exported, 2 dma-bufs from Android's heap imported
 int nr_pool_fd_add(const void *mem, uint64_t size, VkBuffer *buf, VkDeviceMemory *dm, VkDeviceSize *shift);   // 1: backed (buffer bound; shift = mem - its start)
+int nr_pool_fd_back(const void *mem, uint64_t size);   // its pages back as ordinary memory, the GPU side left to the caller; 0: they could not go back
 void nr_pool_fd_del(const void *mem, uint64_t size, VkBuffer buf, VkDeviceMemory dm);   // the game freed it, the GPU is done: pages back as ordinary memory, then freed
 // ---- end of nr_pool_fd.c's block ----
 

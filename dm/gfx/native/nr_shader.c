@@ -1240,10 +1240,11 @@ static pthread_mutex_t g_aq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_
 static nr_pkey *g_aq; static unsigned g_aq_head, g_aq_tail; enum { AQN = 1024 };
 static uint64_t g_async_made, g_async_skipped;
 static void pso_publish(uint32_t h, const nr_pkey *k, VkPipeline p);
+static int pso_cap(void);   // (below)
 static void *async_main(void *a) {
     (void)a; t_prewarm = 2;   // (2: not the pre-build, but its pipelines are not the frame's either: pso_count leaves them out)
 #ifdef __ANDROID__
-    setpriority(PRIO_PROCESS, (id_t)gettid(), 10);
+    { const char *e = getenv("DM_NR_ASYNC_NICE"); setpriority(PRIO_PROCESS, (id_t)gettid(), e && *e ? atoi(e) : 4); }   // (a piece of the picture is missing until it is done: above the pre-build and the other helpers (10), below the frame's threads)
 #endif
     DM_CPU_ROLE(DM_ROLE_ASSIST, 1);
     for (;;) {
@@ -1259,7 +1260,11 @@ static void *async_main(void *a) {
 static int async_push(const nr_pkey *k) {   // 1: queued (0: the queue is full or no worker: made here)
     static int started; static pthread_mutex_t smu = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&smu);
-    if (!started) { started = 1; g_aq = calloc(AQN, sizeof *g_aq); pthread_t t; if (!g_aq || pthread_create(&t, NULL, async_main, NULL)) { free(g_aq); g_aq = NULL; } else pthread_detach(t); }
+    if (!started) { started = 1; g_aq = calloc(AQN, sizeof *g_aq); pthread_t t; if (!g_aq || pthread_create(&t, NULL, async_main, NULL)) { free(g_aq); g_aq = NULL; } else pthread_detach(t);
+        // (a second worker where the phone has the memory for it: an area's burst of new pipelines is there in about half the time. DM_NR_ASYNC_THREADS=1..4)
+        const char *e = getenv("DM_NR_ASYNC_THREADS"); int nt = e && atoi(e) > 0 && atoi(e) <= 4 ? atoi(e) : pso_cap() ? 1 : 2, n = g_aq != NULL;
+        for (int i = 1; i < nt && g_aq; i++) if (!pthread_create(&t, NULL, async_main, NULL)) { pthread_detach(t); n++; }
+        NLOG("pipelines: %d worker%s for the missing ones (DM_NR_ASYNC_THREADS=1..4; DM_NR_ASYNC_NICE=10: behind all else, as before)", n, n == 1 ? "" : "s"); }
     pthread_mutex_unlock(&smu);
     if (!g_aq) return 0;
     pthread_mutex_lock(&g_aq_mu); int ok = g_aq_tail - g_aq_head < AQN; if (ok) { g_aq[g_aq_tail % AQN] = *k; g_aq_tail++; pthread_cond_signal(&g_aq_cv); } pthread_mutex_unlock(&g_aq_mu);

@@ -307,6 +307,7 @@ nr_img *nr_img_for(const tex_t *t) {
 //   it are freed. Before this they stayed for the whole session, every area's textures added to the last (a load makes its textures at new addresses), the
 //   memory only growing (#422: a 4 GB phone closed by Android after a while). Only plain textures: never a render target, an image the GPU wrote, a
 //   resolution-scaled one or its twin (other parts keep pointers to those); their memory goes to the grave (freed some frames later)
+static void reg_forget(void);   // (below, with the registrations)
 void nr_grave_add(int kind, uint64_t h, uint64_t h2);   // (below: freed some frames later)
 static uint64_t g_pre_unused;   // (below)
 static void pre_used(nr_img *x);   // (below: an image uploaded ahead and never drawn gives its bytes back to the worker's budget)
@@ -338,7 +339,7 @@ static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes
     if (bytes) *bytes = freed;
     if (ahead) return n;
     static uint64_t tot; tot += freed;
-    if (n || kept) NLOG("textures: a pool of %.1f MB went: %d images freed (%.1f MB), %llu kept (targets); %.1f MB of images live, %.1f MB freed so far",
+    static unsigned nlog; if ((n || kept) && (nlog++ < 8 || !(nlog & 255))) NLOG("textures: a pool of %.1f MB went: %d images freed (%.1f MB), %llu kept (targets); %.1f MB of images live, %.1f MB freed so far",
                         size / 1048576.0, n, freed / 1048576.0, (unsigned long long)kept, atomic_load(&g_img_bytes) / 1048576.0, tot / 1048576.0);
     return n;
 }
@@ -641,6 +642,7 @@ static void *pre_main(void *a) {
             if (!g_pre_test) { VkDeviceSize pl; if (!nr_pool_has((uint64_t)(uintptr_t)t->mem, &pl) || pl < t->L.size) { __atomic_add_fetch(&g_pre_gone, 1, __ATOMIC_RELAXED); continue; } }   // (its pool gone since: nothing to read)
             VkFormat f = nr_vkfmt(t->d.format, NULL); uint32_t h = img_hash(t->mem); nr_img *x;
             pthread_mutex_lock(&g_tmu);
+            if (!g_pre_test && !nr_pool_in((uint64_t)(uintptr_t)t->mem)) { pthread_mutex_unlock(&g_tmu); __atomic_add_fetch(&g_pre_gone, 1, __ATOMIC_RELAXED); continue; }   // (asked again under this lock: a pool given back since then has left the table, and its images were cleared; one made now would show at the next pool's address)
             for (x = g_imgs[h]; x; x = x->next) if (x->mem == t->mem && same_shape(&x->d, &t->d) && fmt_class_same(x->fmt, f)) break;
             int made = 0;
             if (!x) { if ((x = img_make(t, cb))) { x->next = g_imgs[h]; g_imgs[h] = x; made = 1; } }   // (made here: its first layout and clear go in this batch)
@@ -950,9 +952,12 @@ VkBufferView nr_tex_bview(int tid, int sclass) {
 // Objects the GPU may still use (images, views, framebuffers of frames in flight, and the present's blit) are destroyed 8 frames later
 typedef struct { int kind; uint64_t h, h2; uint64_t at; } grave_t;   // kind 0 image + memory, 1 view, 2 framebuffer
 static grave_t *g_grave; static int g_ngrave, g_cgrave; static uint64_t g_res_frames;
+static pthread_mutex_t g_gvmu = PTHREAD_MUTEX_INITIALIZER;   // (a pool freed on a loading thread adds here while the drawing thread's frame end empties it: no lock before 12-31)
 void nr_grave_add(int kind, uint64_t h, uint64_t h2) {
+    pthread_mutex_lock(&g_gvmu);
     if (g_ngrave == g_cgrave) { g_cgrave = g_cgrave ? 2 * g_cgrave : 256; g_grave = realloc(g_grave, g_cgrave * sizeof *g_grave); }
     g_grave[g_ngrave++] = (grave_t){ kind, h, h2, g_res_frames };
+    pthread_mutex_unlock(&g_gvmu);
 }
 // View quarantine (vk_quirks.h Q_VIEW_QUARANTINE: Arm's own driver with dynamic rendering, 2048), as the older engine (nvn_vk.c q_put): vkCmdBeginRendering keeps
 //   state per image-view handle value, and a value the driver hands out again after vkDestroyImageView hits that stale entry - the pass can leave its attachment
@@ -975,6 +980,7 @@ static void q_put(int img, uint64_t h) {
     if (!(++g_vq_total & 1023)) NLOG("image views: %llu destroyed views and images through the quarantine, %zu held", (unsigned long long)g_vq_total, g_vqcount);
 }
 static void grave_tick(void) {
+    pthread_mutex_lock(&g_gvmu); g_res_frames++;
     int k = 0, qon = g_ngrave ? quarantine_on() : 0; VkImage imgs[256]; int nimg = 0;
     for (int i = 0; i < g_ngrave; i++) { grave_t *e = &g_grave[i];
         if (g_res_frames - e->at < 8 || (qon && e->kind == 0 && nimg == 256)) { g_grave[k++] = *e; continue; }   // (an image past 256 this tick: the next takes it, after its views)
@@ -985,6 +991,7 @@ static void grave_tick(void) {
         else nrv.vkDestroyFramebuffer(N.dev, (VkFramebuffer)(uintptr_t)e->h, NULL); }
     for (int i = 0; i < nimg; i++) q_put(1, (uint64_t)(uintptr_t)imgs[i]);   // (after every view of this tick: a view never outlives its image's handle)
     g_ngrave = k;
+    pthread_mutex_unlock(&g_gvmu);
 }
 void nr_rp_drop_view_fbs(void);   // nr_rp.c: framebuffers holding views, to the graveyard (views are about to change)
 static void img_first_rec(nr_img *x, VkCommandBuffer cb) {   // a helper-made image's first layout (GENERAL) and clear, as img_make_ex records them
@@ -1116,7 +1123,7 @@ float nr_res_floor(void) {
     return g_res_min > mali_min ? g_res_min : mali_min;
 }
 void nr_res_frame(void) {
-    g_res_frames++; grave_tick();
+    grave_tick(); nr_pool_late_frame();
     if (g_nr_sub || !N.dev) return;
     if (atomic_exchange(&g_half_want, 0)) {   // (targets newly marked half: made so now, at half of the current scale)
         float f = g_res_cur < 0 ? 1 : g_res_cur; VkCommandBuffer cb = nr_once_begin(); int n = 0;
