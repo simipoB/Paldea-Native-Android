@@ -102,7 +102,10 @@ void nr_res_host(float s) {
     uint32_t b; memcpy(&b, &s, 4); uint32_t old = __atomic_exchange_n(&g_res_host_bits, b, __ATOMIC_RELAXED);
     if (old != b) NLOG("resolution scale: %d %% asked by the game's settings", (int)(s * 100 + 0.5f));
 }
-static float res_host(void) { uint32_t b = __atomic_load_n(&g_res_host_bits, __ATOMIC_RELAXED); float f; memcpy(&f, &b, 4); return b ? f : -1; }
+static float mali_floor(int held);
+static float res_host(void) {   // (not under the Mali floor, where that holds for the settings' scale too)
+    uint32_t b = __atomic_load_n(&g_res_host_bits, __ATOMIC_RELAXED); float f, m; memcpy(&f, &b, 4); return !b ? -1 : f < (m = mali_floor(1)) ? m : f;
+}
 static int g_shadow_half;
 // The 3D render scale slider moved while playing (android_main.c, DM_RES_CAP): a percentage is held exactly, so the automatic scale stops (the settings' scale is
 //   then applied as it is, at the next frame's end); Auto starts it again from the current scale, under the settings' ceiling. Players found a percentage did
@@ -120,7 +123,7 @@ static _Atomic int g_half_want; static uint64_t g_nhalf;
 void nr_img_half(nr_img *x) { if (!x || x->half) return; x->half = 1; g_nhalf++; atomic_store(&g_half_want, 1); }
 static float img_f(const nr_img *x, float f) { if (!x->elig) f = 1; if (x->half) { f *= 0.5f; if (f < 0.25f) f = 0.25f; } return f; }
 static uint64_t g_ndrop;   // (textures made a level smaller, DM_NR_TEX_LOD: the shaders' per-draw scales are needed for them too)
-int nr_res_on(void) { if (g_res_cur < 0) res_init(); return g_res_auto || g_res_cur < 1 || res_host() > 0 || g_ndrop || g_nhalf; }   // (the scale can be other than 1 at some point: the per-draw work is needed)
+int nr_res_on(void) { if (g_res_cur < 0) res_init(); return g_res_auto || g_res_cur < 1 || __atomic_load_n(&g_res_host_bits, __ATOMIC_RELAXED) || g_ndrop || g_nhalf; }   // (the scale can be other than 1 at some point: the per-draw work is needed)
 static int cpu_written(uint64_t serial);
 static uint64_t g_nscaled;
 static int res_eligible(const tex_t *t, const nr_img *x, VkImageUsageFlags use) {   // (asked of every image, scale or not: a scale set later remakes the eligible ones)
@@ -819,6 +822,14 @@ static float samp_scale_bias(void) {
     if (!on) return 0; float f = nr_res_scale(); if (!(f > 0) || f >= 0.999f) return 0;
     float b = log2f(f); if (b < -1) b = -1; return roundf(b * 8) / 8;
 }
+// The least anisotropic filtering (DM_NR_ANISO_MIN). What the quality tier chose is halved on a Mali (12-31; DM_NR_ANISO_MIN_AUTO says that the value is the tier's, not the
+//   player's): 4x at the top, 2x under it. Each level may cost Arm's texture unit one more sample, 8x with mip filtering up to 16 times a plain one, and Arm's Best Practices
+//   guide starts at 2x. DM_NR_ANISO_MIN=8 or 4 in env.txt: as before
+static float aniso_min(void) {
+    const char *e = getenv("DM_NR_ANISO_MIN"), *a = getenv("DM_NR_ANISO_MIN_AUTO"); float v = e ? (float)atof(e) : 0;
+    if (N.props.vendorID != 0x13B5 || !(v > 2) || !a || strcmp(a, e)) return v;
+    NLOG("anisotropic filtering: at least %gx on this Mali, not the quality tier's %gx (DM_NR_ANISO_MIN=%g in env.txt: that)", v / 2, v, v); return v / 2;
+}
 static VkSampler samp_make(const samp_par *p, int nearest) {
     VkSamplerCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     ci.magFilter = p->magf && !nearest ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -835,9 +846,9 @@ static VkSampler samp_make(const samp_par *p, int nearest) {
     { static float cap = -1; if (cap < 0) { const char *e = getenv("DM_VK_MAX_ANISO"); cap = e ? (float)atof(e) : 8.0f; if (cap < 1) cap = 1; }
       float want = p->aniso > cap ? cap : p->aniso;
       // DM_NR_ANISO_MIN=<n> (quality tier: high 8, mid 4): mip-mapped linear textures get at least n x anisotropic filtering. The Switch games ask for little or none,
-      //   so ground, paths and walls blur a few metres out at the phone's higher resolution; a tile GPU's texture units do this for little cost. Not for shadow
+      //   so ground, paths and walls blur a few metres out at the phone's higher resolution; an Adreno's texture units do this for little cost. Not for shadow
       //   (compare) samplers, min/max reductions or textures without mip levels
-      { static float mn = -1; if (mn < 0) { const char *e = getenv("DM_NR_ANISO_MIN"); mn = e ? (float)atof(e) : 0; }
+      { static float mn = -1; if (mn < 0) mn = aniso_min();
         if (mn > want && p->minf >= 4 && ci.minFilter == VK_FILTER_LINEAR && !p->cmp_mode && !p->reduction && ci.maxLod > 0.5f) want = mn > cap ? cap : mn; }
       if (want > 1 && N.aniso && !nearest) { ci.anisotropyEnable = VK_TRUE; ci.maxAnisotropy = want > N.props.limits.maxSamplerAnisotropy ? N.props.limits.maxSamplerAnisotropy : want; } }
     if (p->cmp_mode) { ci.compareEnable = VK_TRUE; ci.compareOp = (VkCompareOp)(p->cmp_func - 1); }
@@ -1115,13 +1126,19 @@ void nr_res_heat(float f) { if (f > 0.5f && f <= 1.0f) atomic_store(&g_res_heat,
 // The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
 //   (Infinix GT 20 Pro, panvk v1.1.9, 12-17) lost the GPU in battle twice, 20 and 110 frames after auto stepped from 70 to 60 %, after a whole battle at 70 %;
 //   the same floor here (12-17). DM_NR_RES_MALI_MIN in env.txt sets the Mali floor (0.25 .. 1). Also android_main.c nr_auto_floor; before the device: DM_NR_RES_MIN
+// Since 12-31 on PanVK alone, the driver of that phone: Arm's own was never seen to do that, and a slow Mali needs the lower steps, so it has them until it loses the GPU
+//   under 70 % itself. The start after that sets DM_NR_RES_MALI_MIN=0.7 (android_main.c, nr_fallback.h nr_fallback_scale). Set, by that or in env.txt, the floor holds for a
+//   percentage from the settings too (held: res_host, nr_res_frame); PanVK's own 70 % does not, that stays the player's choice
+static float mali_floor(int held) {   // 0: none
+    static _Atomic float v = -1; static float h; if (g_res_cur < 0) res_init();   // (v last: the frame-rate guard asks from its own thread)
+    if (v < 0) { if (!N.dev) return 0; const char *e = getenv("DM_NR_RES_MALI_MIN"); int arm = N.props.vendorID == 0x13B5, set = e && *e, own = arm && !set && nr_arm_own_driver();
+        float f = !arm || own ? 0 : set ? (float)atof(e) : 0.7f; f = !(f > 0) ? 0 : f > 1 ? 1 : ceilf(f * 20 - 0.01f) / 20; h = set ? f : 0; v = f;   // (in steps of 5 %, as the settings' scale)
+        if (arm) NLOG("resolution scale: the automatic one stops at %d %% on this Mali (%s)", (int)((v > g_res_min ? v : g_res_min) * 100 + 0.5f), set ? "DM_NR_RES_MALI_MIN, for a percentage from the settings too" :
+                      own ? "Arm's own driver; DM_NR_RES_MALI_MIN=0.7 in env.txt: at 70" : "PanVK lost the GPU under 70 % on a G610; DM_NR_RES_MALI_MIN in env.txt: another floor"); }
+    return held ? h : v;
+}
 float nr_res_floor(void) {
-    if (g_res_cur < 0) res_init();
-    static float mali_min = -1;
-    if (mali_min < 0) { if (!N.dev) return g_res_min;
-        const char *e = getenv("DM_NR_RES_MALI_MIN"); float v = e && *e ? (float)atof(e) : 0.7f; if (!(v >= 0.25f)) v = 0.25f; if (v > 1) v = 1;
-        mali_min = N.props.vendorID == 0x13B5 ? v : 0;
-        if (mali_min > g_res_min + 0.001f) NLOG("resolution scale: automatic stops at %d %% on Mali, not %d %% (the GPU was lost under 70 %% on a G610; DM_NR_RES_MALI_MIN)", (int)(mali_min * 100 + 0.5f), (int)(g_res_min * 100 + 0.5f)); }
+    float mali_min = mali_floor(0);
     return g_res_min > mali_min ? g_res_min : mali_min;
 }
 void nr_res_frame(void) {
@@ -1136,6 +1153,7 @@ void nr_res_frame(void) {
     float hs = res_host();
     if (hs > 0) { float want = (float)(int)(hs * 20 + 0.5f) / 20; if (want > 0.99f) want = 1; if (want < 0.25f) want = 0.25f;   // (the settings' scale: the ceiling under auto)
         if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) ? want != g_res_cur : g_res_cur > want + 0.001f) { res_request(want); return; } }
+    { float m = mali_floor(1); if (g_res_cur < m - 0.001f) { res_request(m); return; } }   // (started under it: a fixed scale)
     if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED)) return;
     static double sum; static int n, up_ok, cool; static double budget0 = -1;
     if (budget0 < 0) { double budget; const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"); const char *cp = getenv("DM_FPS_CAP"); budget = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); if (budget < 4) budget = 33.3; budget0 = budget; }

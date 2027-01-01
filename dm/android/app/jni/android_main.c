@@ -608,7 +608,10 @@ void dm_driver_note(const char *text) {
     notice("driver_pkg", pk[0] ? pk : "?");
 }
 // the native renderer lost the GPU (nr_core.c nr_device_lost, before the run ends): counted for the older-engine fallback; the player told when it switches
-void dm_nr_lost_note(void) { if (nr_fallback_lost(g_files)) notice("renderer", "The new renderer lost the GPU twice on this phone's own Mali driver, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back."); }
+void dm_nr_lost_note(void) {
+    extern float nr_res_scale(void) __attribute__((weak));
+    if (nr_fallback_scale_lost(g_files, nr_res_scale ? nr_res_scale() : 0)) { notice("renderer", "The graphics chip stopped while the 3D was drawn at a low resolution, so from now on the game keeps it at 70 % or more on this phone."); return; }
+    if (nr_fallback_lost(g_files)) notice("renderer", "The new renderer lost the GPU twice on this phone's own Mali driver, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back."); }
 // the native renderer could not back the game's memory pools on this driver (nr_core.c nr_pool_add): the next start uses the older engine (nr_fallback.h)
 // the native renderer could not make its device on this driver (nr_core.c init_once): the same marker as the no-pool case, so the next start uses the older engine
 //   for this driver and app version; restarted into it at once, once (a player's DM_RENDERER=native keeps the native renderer, and the marker is not written twice)
@@ -916,6 +919,7 @@ static void quality_tier(void) {
     for (int i = 0; i < n; i++) {
         const char *cur = getenv(q[i].env); int lt = lite && (!strcmp(q[i].env, "DM_SHADOWS") || !strcmp(q[i].env, "DM_DRAW_DIST"));
         if (qt_may_set(cur, lt, tier)) { setenv(q[i].env, q[i].val, 1); if (!strcmp(q[i].env, "DM_NR_TEX_LOD")) setenv("DM_NR_TEX_LOD_AUTO", "1", 1);   // (the tier's, not the player's: nr_tex.c Q_TEX_HALF_UNSAFE)
+            if (!strcmp(q[i].env, "DM_NR_ANISO_MIN")) setenv("DM_NR_ANISO_MIN_AUTO", q[i].val, 1);   // (likewise: nr_tex.c aniso_min)
             if (a < sizeof set) a += (size_t)snprintf(set + a, sizeof set - a, " %s=%s", q[i].env, q[i].val); }
         else if (b < sizeof kept) b += (size_t)snprintf(kept + b, sizeof kept - b, " %s=%s", q[i].env, cur);
     }
@@ -1965,6 +1969,7 @@ static void host_start(void) {
     { char why[600]; int fb = drv_fallback(g_files, why, sizeof why);
       if (fb == 2) dm_driver_note(why); else if (fb == 1) snprintf(g_drv_note, sizeof g_drv_note, "the driver package failed at an earlier start (%s): the system driver is used", why); }
     if (nr_fallback_compiler(g_files)) notice("renderer", "The new renderer crashed this phone's own Mali driver at two starts, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back.");
+    nr_fallback_scale(g_files);
     nr_fallback(g_files);   // (after env.txt: a player's DM_RENDERER wins; before the native renderer becomes the default below)
     // The native renderer is the default (the owner's call, 2026-12-08): the game renderer (dm/gfx/gr, the game's own drawing functions recorded as Vulkan, no NVN)
     //   on the native renderer's device (dm/gfx/native). After env.txt, so a player's DM_RENDERER=old (or any value but native) keeps the NVN->Vulkan engine

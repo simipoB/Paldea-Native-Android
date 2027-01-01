@@ -42,6 +42,31 @@ static int nr_fallback_lost(const char *files) {
             n == NRF_AT ? ": the next start uses the older engine" : n > NRF_AT ? "" : "; at 2 the older engine takes over");
     return n == NRF_AT;
 }
+// A Mali that lost the GPU with the 3D under 70 % (nr_tex.c mali_floor: seen on a G610 with PanVK) first gets a floor, not the older engine: <files>/nr_lost_scale,
+//   kept for this driver and app version, and every start after it sets DM_NR_RES_MALI_MIN=0.7 unless env.txt has its own. That loss is not counted above; a loss with
+//   the floor in place is. scale: the 3D's scale when the GPU went (0: not known). nr_fallback_scale_lost returns 1 when this loss made the marker
+#define NRF_FLOOR "0.7"
+static int nrf_scale_gpu(const char *files) {   // (a Mali by its name: nr_tex.c has the floor for no other GPU, whatever else comes to count above)
+    char p[1200], gpu[256] = ""; snprintf(p, sizeof p, "%s/gpu.txt", files); FILE *f = fopen(p, "r"); if (f) { if (!fgets(gpu, sizeof gpu, f)) gpu[0] = 0; fclose(f); }
+    return nrf_applies(files) && (strcasestr(gpu, "mali") || strcasestr(gpu, "immortalis"));
+}
+static int nrf_scale_marked(const char *files) {
+    char p[1200], key[512], had[512] = ""; snprintf(p, sizeof p, "%s/nr_lost_scale", files); nrf_key(key, sizeof key);
+    FILE *f = fopen(p, "r"); if (!f) return 0; if (!fgets(had, sizeof had, f)) had[0] = 0; fclose(f); had[strcspn(had, "\r\n")] = 0;
+    return !strcmp(had, key);
+}
+static int nr_fallback_scale_lost(const char *files, float scale) {
+    if (!nrf_scale_gpu(files) || !(scale > 0 && scale < 0.695f) || nrf_scale_marked(files)) return 0;
+    const char *e = getenv("DM_NR_RES_MALI_MIN"); if (e && *e) return 0;   // (the player's own floor: nothing for us to change)
+    char p[1200], key[512]; snprintf(p, sizeof p, "%s/nr_lost_scale", files); nrf_key(key, sizeof key);
+    FILE *f = fopen(p, "w"); if (!f) return 0; fprintf(f, "%s\n", key); fclose(f);
+    fprintf(stderr, "boot: the GPU was lost with the 3D at %d %%: from the next start it stays at 70 %% or more on this phone\n", (int)(scale * 100 + 0.5f));
+    return 1;
+}
+static int nr_fallback_scale(const char *files) {   // at start, after env.txt: 1 = the floor set
+    const char *e = getenv("DM_NR_RES_MALI_MIN"); if ((e && *e) || !nrf_scale_gpu(files) || !nrf_scale_marked(files)) return 0;
+    setenv("DM_NR_RES_MALI_MIN", NRF_FLOOR, 1); fprintf(stderr, "boot: this phone lost the GPU with the 3D under 70 %% before: not under it now (DM_NR_RES_MALI_MIN)\n"); return 1;
+}
 // A run that crashed in the driver while the native renderer made a pipeline (nr_shader.c nr_crash_pipeline_note leaves <files>/nr_compiler_crash): the skip list
 //   leaves that pipeline out next time, but Arm's compiler can crash on the next one at the next start (Arceus #192, Mali-G925 r49p1; #187 / #190 / #193), so such a
 //   start also counts as a lost GPU: from the second one on, the older engine. Called at start, before nr_fallback. Returns 1 when this made the switch

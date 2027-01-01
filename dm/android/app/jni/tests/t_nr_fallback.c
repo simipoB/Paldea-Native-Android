@@ -91,6 +91,19 @@ int main(void) {
     put("nr_nopool", "stock|223\n"); env("223", "turnip.zip", NULL);
     CHECK(nr_fallback(D) == 0 && is("DM_RENDERER", NULL) && !get("nr_nopool"), "another driver: the native renderer again");
 
+    // a GPU lost under 70 % 3D: the floor first, the count only after it
+    put("nr_lost", NULL); put("nr_lost_scale", NULL); put("gpu.txt", "Mali-G57 MC2\n"); env("300", NULL, NULL); unsetenv("DM_NR_RES_MALI_MIN");
+    CHECK(!nr_fallback_scale(D) && is("DM_NR_RES_MALI_MIN", NULL), "no marker: no floor");
+    CHECK(!nr_fallback_scale_lost(D, 0.7f) && !nr_fallback_scale_lost(D, 1) && !nr_fallback_scale_lost(D, 0) && !get("nr_lost_scale"), "lost at 70 % or more, or at an unknown scale: no marker");
+    CHECK(nr_fallback_scale_lost(D, 0.5f) == 1 && !strcmp(get("nr_lost_scale"), "stock|300\n") && !get("nr_lost"), "lost at 50 %: marked, not counted");
+    CHECK(nr_fallback_scale(D) && is("DM_NR_RES_MALI_MIN", "0.7"), "the next start: 70 % at least");
+    CHECK(!nr_fallback_scale_lost(D, 0.5f), "marked once"); unsetenv("DM_NR_RES_MALI_MIN");
+    setenv("DM_NR_RES_MALI_MIN", "0.4", 1); CHECK(!nr_fallback_scale(D) && is("DM_NR_RES_MALI_MIN", "0.4"), "a floor in env.txt wins"); unsetenv("DM_NR_RES_MALI_MIN");
+    env("301", NULL, NULL); CHECK(!nr_fallback_scale(D) && is("DM_NR_RES_MALI_MIN", NULL), "an update tries the lower steps again");
+    put("nr_lost_scale", NULL); put("gpu.txt", "Adreno (TM) 830\n"); CHECK(!nr_fallback_scale_lost(D, 0.5f) && !get("nr_lost_scale"), "an Adreno: never");
+    put("gpu.txt", "Samsung Xclipse 940\n"); CHECK(!nr_fallback_scale_lost(D, 0.5f) && !get("nr_lost_scale"), "an Xclipse: never (the floor is for a Mali alone)");
+    put("gpu.txt", "PowerVR BXM-8-256\n"); put("nr_lost_scale", "stock|301\n"); CHECK(!nr_fallback_scale_lost(D, 0.5f) && !nr_fallback_scale(D) && is("DM_NR_RES_MALI_MIN", NULL), "a PowerVR: never"); put("nr_lost_scale", NULL);
+
     put("nr_lost", NULL); put("nr_nopool", NULL); put("gpu.txt", NULL); rmdir(D);
     printf("%d of %d checks passed\n", checks - fails, checks);
     return fails != 0;

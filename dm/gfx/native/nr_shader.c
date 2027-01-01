@@ -350,6 +350,14 @@ static void nc_put(const uint8_t key[8], uint32_t gl, uint32_t inh, uint32_t inw
     struct nc_ent *x = nc_add(); memcpy(x->key, key, 8); x->gl = gl; x->inh = inh; x->inw = inw; x->nw = (uint32_t)nw; x->off = g_nc_end + 24; nc_index(g_ncn - 1);
     g_nc_end += 24 + (long)nw * 4;
 }
+// The level of 16-bit fragment maths: DM_NR_FS_RELAXED (the player's, or the quality tier's on mid / low). Not set at the top tier, a Mali takes DM_NR_FS_RELAXED_MALI (12-31, quality_tier.h):
+//   it runs 16 bits at about twice the rate, where the Adreno that the top tier was measured on gained 1 %
+int nr_fs_relaxed(void);
+int nr_fs_relaxed(void) {
+    const char *e = getenv("DM_NR_FS_RELAXED"), *m = N.props.vendorID == 0x13B5 && !(e && *e) ? getenv("DM_NR_FS_RELAXED_MALI") : NULL; int lv = m ? atoi(m) : e ? atoi(e) : 0;
+    if (lv) NLOG("fragment shaders: RelaxedPrecision level %d (%s)", lv, m ? "a Mali at the top quality tier; DM_NR_FS_RELAXED=0 in env.txt: off" : "DM_NR_FS_RELAXED");
+    return lv;
+}
 // spv_norm through the cache: gl 1 for the GL-depth variant (the same key, other code)
 static __thread int t_plain;   // (shader_plain below: this load keeps the translator's code)
 static void spv_norm_c(uint32_t **code, size_t *ns, const char *hex, const uint8_t key[8], uint32_t gl) {
@@ -499,7 +507,7 @@ static nr_shader *shader_load(const uint8_t key[8]) {
     if (st == 1) spv_frag_outputs(code, ns / 4, s->out_cls);
     if (st == 1) { uint64_t h = 0xcbf29ce484222325ull; const uint8_t *b = (const uint8_t *)code; for (size_t i = 0; i < ns; i++) { h ^= b[i]; h *= 0x100000001b3ull; } s->fnv = h; }
     if (st == 1) {   // DM_NR_FS_RELAXED=1 / 2 (a test, off): fragment float math 16 bits would not break marked RelaxedPrecision (Adreno and Mali run it at about twice the rate)
-        static int lv = -1; if (lv < 0) { const char *e = getenv("DM_NR_FS_RELAXED"); lv = e ? atoi(e) : 0; if (lv) NLOG("fragment shaders: RelaxedPrecision level %d (DM_NR_FS_RELAXED)", lv); }
+        static int lv = -1; if (lv < 0) lv = nr_fs_relaxed();
         if (lv > 0) { size_t nw; unsigned nr = 0; uint32_t *rc = spv_relaxed(code, ns / 4, lv, &nw, &nr); if (rc) { free(code); code = rc; ns = nw * 4; }
             static unsigned nfs, nrel, nnone; nfs++; nrel += nr; nnone += !rc;   // (under g_shload)
             if (nfs == 64 || nfs == 512 || nfs == 4096) NLOG("fragment shaders: %u loaded, %u ops at 16 bits, %u left all 32-bit", nfs, nrel, nnone); } }
