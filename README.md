@@ -5,10 +5,10 @@
 **Pokémon Scarlet and Violet (Switch, update 4.0.0) running natively on Android.** This is not emulation. The game's own ARM64 code runs on the phone, and its graphics are drawn by a native Vulkan renderer. Paldea Native is built on the [Galar Native](https://github.com/simipoB/Galar-Native-Android) engine.
 
 > [!CAUTION]
-> **Issues are open again.** 1.1.14 adds a **BUG CAPTURE** button to the game: see [Reporting a problem](#reporting-a-problem). There is no promise of more updates.
+> **v1.1.19 is the final version: no more updates are planned**, and every issue is closed. The [troubleshooting guide](docs/TROUBLESHOOTING.md) lists what to try when something does not work.
 
 > [!NOTE]
-> **Version 1.1** is current: [download it](https://github.com/simipoB/Paldea-Native-Android/releases/latest). It adds a new native Vulkan renderer. On a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830), Scarlet and Violet hold a locked 30 fps in the field, in battles and in cutscenes. Other phones may behave differently: see [Compatibility](#compatibility).
+> **Version 1.1.19** is current: [download it](https://github.com/simipoB/Paldea-Native-Android/releases/latest). 1.1 brought a new native Vulkan renderer. On a Galaxy S25+ (Snapdragon 8 Elite, Adreno 830), Scarlet and Violet hold a locked 30 fps in the field, in battles and in cutscenes. Other phones may behave differently: see [Compatibility](#compatibility).
 
 > [!IMPORTANT]
 > **No game files, code, shaders or keys are included.** You need your own dump of the game (base game + update 4.0.0) and the `prod.keys` from your own Switch.
@@ -135,7 +135,7 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 ## Known problems
 
 - A few grass blades next to some rocks can look black. The older engine shows this too, and the cause isn't found yet.
-- A blocky mosaic was once seen on lake water after a battle. 1.1 has a fix for its likely cause, but it isn't confirmed yet. If you see it, please report it with a screenshot.
+- A blocky mosaic was once seen on lake water after a battle. 1.1 has a fix for its likely cause, but it isn't confirmed yet.
 - Nintendo's online services are not available.
 - Frame generation is off in this release.
 - Occasional short hitches during play.
@@ -143,14 +143,16 @@ Only the Galaxy S25+ was tested for 1.1. Reports from other phones help a lot.
 
 ## Reporting a problem
 
+The project is finished: every issue is closed and locked, and new ones cannot be opened. The steps below still help you, or someone helping you, find out what is wrong on your phone.
+
 Something not working? Start with the [troubleshooting guide](docs/TROUBLESHOOTING.md): fixes by phone type (Adreno, Mali, Xclipse, PowerVR).
 
-**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, makes a debug report with them in `Download/`, and opens a GitHub issue with your phone, GPU and version filled in. Attach the ZIP there: GitHub cannot add it by itself. No game files or saves are included.
+**Best way:** when the problem shows, tap the red **BUG CAPTURE** button at the top right of the game (or ☰ → System → **Record a bug**) and keep playing for ten seconds. You can hide the button in ☰ → System. The app writes down the frame times, its log, three pictures and one whole frame, and makes a debug report with them in `Download/`. No game files or saves are included.
 
-If you cannot do that, open an issue by hand. Give your phone model, GPU, Android version, the graphics driver you use, and the log:
+The logs and captures by themselves:
 
 - **Easiest:** ☰ → System → **Make a debug report** puts the logs and your phone's GPU and driver details into one ZIP in `Download/` (`PokemonViolet-debug-report.zip` or `PokemonScarlet-…`) and shows where it saved it. No game files or saves are included.
-- Or attach the log yourself from `Documents/Paldea Native/Logs/`. After a crash, attach the `…-log-previous.txt` file (the run before). If the Documents folder can't be written, logs go to `Download/`.
+- Or take the log yourself from `Documents/Paldea Native/Logs/`. After a crash, look at the `…-log-previous.txt` file (the run before). If the Documents folder can't be written, logs go to `Download/`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for more.
 
@@ -160,7 +162,7 @@ Paldea Native is free, and it will stay free. If you enjoy it and want to say th
 
 <a href="https://buymeacoffee.com/simipob"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="45"></a>
 
-It's never required, and every version stays free either way. A bug report with a log helps just as much: see [Reporting a problem](#reporting-a-problem).
+It's never required, and every version stays free either way.
 
 ## Building
 

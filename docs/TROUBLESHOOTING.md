@@ -2,7 +2,7 @@
 
 What to do when Pokémon Scarlet and Violet doesn't start, looks wrong or runs badly on your phone. Written for Paldea Native **1.1.12**.
 
-Try this page before you [open an issue](https://github.com/simipoB/Paldea-Native-Android/issues). Work through **First steps** before anything else, then find your phone's graphics chip below.
+Work through **First steps** before anything else, then find your phone's graphics chip below.
 
 ## Which graphics chip does my phone have?
 
@@ -109,7 +109,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 | --- | --- |
 | Stuck on the first screen, or the game never reaches the title | Usually a mod made for another game version. Turn every mod off (☰ → Mods) and restart. Mods must be made for Scarlet / Violet **4.0.0**. |
 | A few grass blades next to some rocks look black | A known problem, not caused by your phone. |
-| A blocky mosaic on lake water after a battle | 1.1 fixes the likely cause. If you still see it, make a debug report and keep a screenshot. |
+| A blocky mosaic on lake water after a battle | 1.1 fixes the likely cause. |
 
 ## Mods and cheats
 
