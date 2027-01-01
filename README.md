@@ -48,6 +48,7 @@ Any other build shows "Unofficial build". The in-app updater only installs build
 - **The game keeps running when you switch away**, and draws correctly when you come back or rotate the screen.
 - **Better support for Mali, Xclipse and PowerVR GPUs.** If the GPU stops responding, the crash message now says so and offers to send a report.
 - Frame generation is off in this release.
+- **Play together** (1.1.19, ☰ → Online): one tap makes a room, and friends join with its code. You see who is there, write short messages, and keep your place when the connection drops for a moment.
 
 Each version's full notes are on the [releases page](https://github.com/simipoB/Paldea-Native-Android/releases).
 
@@ -77,7 +78,7 @@ Settings marked "next start" are applied the next time the game starts. ☰ → 
 | | Textures | Auto, Full, Half |
 | Controls | | Button layout, remapping, rumble, fixed or floating sticks, touch control size, opacity and position |
 | Mods, Cheats, Saves | | See [Mods and cheats](#mods-and-cheats); save export / import |
-| Online | Local play | Off, On, and online play in rooms on a room server (see [Local play](#local-play)) |
+| Online | Local play | Off, On, a friend's VPN address, and **Play together**: rooms for players anywhere (see [Local play](#local-play)) |
 | System | | Graphics driver, language, Quit, Restart, debug report |
 | About | | Version, official / unofficial build, Updates |
 
@@ -99,12 +100,12 @@ Choose the package's `.zip` in that menu; the app ships and downloads none. A pa
 Link battles, trades, Tera Raid Battles and the Union Circle work as on a Switch, with:
 
 - **Phones on the same Wi-Fi:** turn on ☰ → Online → **Local play** on each phone, then use the game's own local play menus. The phones find each other by themselves.
-- **Friends anywhere, over a VPN (free, no server):** install a VPN app such as [Tailscale](https://tailscale.com) on each phone and sign in to the same network (the free plan is enough). In ☰ → Online → **Play with friends over a VPN**, enter your friend's address as the VPN app shows it (like `100.101.102.103`); they enter yours. Restart the game, then play as on the same Wi-Fi.
-- **Players anywhere, online (free):** in ☰ → Online → **Online play**, enter a room server's address and restart the game once. Then **Find rooms** lists the open rooms for this game, or **Make a room** (with a password if you like) and give your friends its code. In a room, use the game's own local link options: the others in the room are the players nearby. Works on mobile data too. Anyone can host the server for free on Cloudflare in about 5 minutes ([how](dm/server/cloudflare/README.md)), or on a PC ([dm/server](dm/server/README.md)).
+- **Friends anywhere, over a VPN (free, no server):** install a VPN app such as [Tailscale](https://tailscale.com) on each phone and sign in to the same network (the free plan is enough). In ☰ → Online → **Play with friends over a VPN**, enter your friend's address as the VPN app shows it (like `100.101.102.103`); they enter yours. Then play as on the same Wi-Fi.
+- **Players anywhere, online (free):** in ☰ → Online → **Play together**, tap **Make a room** and send your friends the invitation; they enter its code under **Join with a code**. In the room, use the game's own local link options: the others in the room are the players nearby. It uses the project's free room server unless you set your own; **Find rooms** lists the open rooms for this game. Works on mobile data too. Anyone can host the server for free on Cloudflare in about 5 minutes ([how](dm/server/cloudflare/README.md)), or on a PC ([dm/server](dm/server/README.md)).
 
 Good to know:
 
-- Everyone needs the same game version, and the same app version (versions from 12-17 on use a new local play protocol and don't see older ones).
+- Everyone needs the same game version, and best the same app version (versions from 12-17 on use a new local play protocol and don't see older ones).
 - Mods and cheats stay on in local play if you have them on: it's up to you. Play with the same mods as the others (or none): different game data can desync or crash a link battle, trade or raid.
 - Local play uses Wi-Fi or the VPN, never mobile data on its own. Online play works on any connection.
 - Anyone on the same Wi-Fi or VPN network can see your game's room, as a Switch nearby could; the game's own link codes and passwords decide who joins. A listed online room can be joined by anyone using the same server: give it a password, or make it **Code only**, to keep it to your friends. Play with people you know: their game sends data that yours reads.
