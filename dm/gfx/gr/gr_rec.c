@@ -344,14 +344,22 @@ static int nvn_mode(void) { static int v = -1; if (v < 0) { const char *e = gete
         v = e && atoi(e) == 2 && (g_gr_game >= 3 || (g_gr_game >= 1 && !(sg && !strcmp(sg, "0"))));
         if (v) LOG("[gr] %s: its NVN command buffers record into gr lists", g_gr_game == 3 ? "Legends: Arceus" : g_gr_game == 4 ? "Scarlet / Violet" : g_gr_game == 5 ? "Scarlet (Switch 2 program)" : "Sword / Shield (SiGfx)"); } return v; }
 enum { CBN = 1 << 15 };
-static pthread_mutex_t g_cbmu = PTHREAD_MUTEX_INITIALIZER;
-static const void *g_cbk[CBN]; static gr_list *g_cbl[CBN];
+static pthread_mutex_t g_cbmu = PTHREAD_MUTEX_INITIALIZER;   // (writers only)
+// Read without the lock (12-31): every record of every recording thread asks here, and one lock for all of them had the render threads queue behind each other. A key
+//   never goes once it is in, and its list is there before it; the hold's cb_set changes the list between two recordings. DM_GR_REC_LOCK=1: a lock for each record, as before
+static const void *_Atomic g_cbk[CBN]; static gr_list *_Atomic g_cbl[CBN];
+static int cb_locked(void) { static _Atomic int v = -1; int n = atomic_load_explicit(&v, memory_order_relaxed); if (n >= 0) return n; const char *e = getenv("DM_GR_REC_LOCK"); n = e && !strcmp(e, "1");
+    if (atomic_exchange(&v, n) < 0) LOG("[gr] the recording table is read %s", n ? "with a lock for each record (DM_GR_REC_LOCK=1)" : "without a lock (DM_GR_REC_LOCK=1: with one, as before)"); return n; }
 static gr_list *cb_list(const void *cb, int make) {   // the gr list an NVN command buffer records into (kept for its next recordings: its chunks are reused)
-    uint32_t s = (uint32_t)(((uintptr_t)cb >> 4) * 0x9e3779b97f4a7c15ull >> 49) & (CBN - 1); gr_list *l = NULL;
+    uint32_t s = (uint32_t)(((uintptr_t)cb >> 4) * 0x9e3779b97f4a7c15ull >> 49) & (CBN - 1); gr_list *l = NULL; const void *c;
+    if (!cb_locked()) { for (uint32_t k = 0, i = s; k < CBN && (c = atomic_load_explicit(&g_cbk[i], memory_order_acquire)); k++, i = (i + 1) & (CBN - 1)) if (c == cb) return atomic_load_explicit(&g_cbl[i], memory_order_acquire);
+        if (!make) return NULL; }
     pthread_mutex_lock(&g_cbmu);
     for (uint32_t k = 0; k < CBN; k++, s = (s + 1) & (CBN - 1)) {
-        if (g_cbk[s] == cb) { l = g_cbl[s]; break; }
-        if (!g_cbk[s]) { if (make) { l = calloc(1, sizeof *l); if (!l) abort(); l->magic = GR_LIST_MAGIC; l->first = chunk_new(); *(uint8_t **)(l->first + CHUNK - 8) = NULL; g_cbk[s] = cb; g_cbl[s] = l; } break; }
+        c = atomic_load_explicit(&g_cbk[s], memory_order_relaxed);
+        if (c == cb) { l = atomic_load_explicit(&g_cbl[s], memory_order_relaxed); break; }
+        if (!c) { if (make) { l = calloc(1, sizeof *l); if (!l) abort(); l->magic = GR_LIST_MAGIC; l->first = chunk_new(); *(uint8_t **)(l->first + CHUNK - 8) = NULL;
+                      atomic_store_explicit(&g_cbl[s], l, memory_order_release); atomic_store_explicit(&g_cbk[s], cb, memory_order_release); } break; }
     }
     pthread_mutex_unlock(&g_cbmu);
     if (make && !l) { static int once; if (!once++) LOG("[RED] DM_GR=2: more than %d NVN command buffers: the rest record as NVN", CBN); }
@@ -383,7 +391,7 @@ static void hold_add_call(gr_list *l, gr_list *g) {   // (g_holdmu held)
 static void cb_set(const void *cb, gr_list *nl) {   // the command buffer records into nl from now on
     uint32_t s = (uint32_t)(((uintptr_t)cb >> 4) * 0x9e3779b97f4a7c15ull >> 49) & (CBN - 1);
     pthread_mutex_lock(&g_cbmu);
-    for (uint32_t k = 0; k < CBN; k++, s = (s + 1) & (CBN - 1)) if (g_cbk[s] == cb) { g_cbl[s] = nl; break; }
+    for (uint32_t k = 0; k < CBN; k++, s = (s + 1) & (CBN - 1)) if (atomic_load_explicit(&g_cbk[s], memory_order_relaxed) == cb) { atomic_store_explicit(&g_cbl[s], nl, memory_order_release); break; }
     pthread_mutex_unlock(&g_cbmu);
 }
 // (a submission list the replay thread has run, or one run at once: its calls let go, back to the free lists)

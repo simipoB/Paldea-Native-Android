@@ -20,7 +20,7 @@ void nr_set_tex_pool_n(int n) { N.tex_pool_n = n; }
 void *front_metal_layer(void) __attribute__((weak));   // the app's window (Android: its ANativeWindow), NULL while there is none
 enum { SC_MAX = 32, NSLOT = 3 };
 static struct { void *win; VkSurfaceKHR surf; VkSwapchainKHR sc; VkImage img[SC_MAX]; uint32_t n; VkFormat fmt; VkExtent2D ext, lext; uint32_t ww, wh; int rot; int srgb;
-                VkSemaphore acq[NSLOT], acqx[NSLOT][3], done[SC_MAX]; VkFence fence[NSLOT]; VkCommandPool pool; VkCommandBuffer cb[NSLOT]; uint32_t slot; } W;
+                VkSemaphore acq[NSLOT], acqx[NSLOT][3], done[SC_MAX]; VkFence fence[NSLOT]; uint64_t after[NSLOT]; VkCommandPool pool; VkCommandBuffer cb[NSLOT]; uint32_t slot; } W;
 int nr_sc_rot(void) { return W.rot; }
 static pthread_mutex_t g_wmu = PTHREAD_MUTEX_INITIALIZER;
 // ---------- Pre-acquired images: with the present thread on, it alone touches the swapchain. vkQueuePresentKHR can block a refresh or more in Android's queueBuffer,
@@ -43,10 +43,17 @@ static void pa_drop(void) {   // (swap_destroy_now, after the queues are idle: s
     for (int i = 0; i < PA_SEM; i++) if (PA.sem[i]) { nrv.vkDestroySemaphore(N.dev, PA.sem[i], NULL); PA.sem[i] = VK_NULL_HANDLE; }
     PA.head = PA.tail = 0; PA.made = 0;
 }
+// A screen slower than the game (slow_screen.h): the image asked for with a fence instead of a semaphore, kept until it is ready
+#include "slow_screen.h"
+static slow_screen g_ss; static struct { VkFence f; uint32_t idx; int held; } SH;
+static void slow_drop(void) {   // (the swapchain goes: its image with it; a fence that does not come is left behind, it may still be in use)
+    if (SH.held) { if (nrv.vkWaitForFences(N.dev, 1, &SH.f, VK_TRUE, 500000000ull) == VK_SUCCESS) nrv.vkResetFences(N.dev, 1, &SH.f); else SH.f = VK_NULL_HANDLE; SH.held = 0; }
+    ss_reset(&g_ss);
+}
 static void swap_destroy_now(void) {
     if (!N.dev) return;
     nr_queue_idle_all();
-    pa_drop();
+    slow_drop(); pa_drop();
     nr_scale_sc_drop(); nr_ovl_sc_drop();   // (their kept views of this swapchain's images: a new one may get the same image handles, Arm's driver does)
     if (W.pool) {   // (a present dropped with its swapchain leaves its semaphore signalled: fresh ones, so the next submit never signals a signalled one)
         VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
@@ -148,7 +155,8 @@ static uint64_t g_iv;         // (the frame interval nr_pace last asked for)
 // can make, and the grid goes on from there. No Choreographer (or not yet): a 60 Hz timer grid. Every 10 s: frames handed over, late ones, mean interval.
 // The default, also where the driver has display timing: on the S25+ (Shield, 12-02) it held 300 frames / 10 s with 0 uneven, display timing 5 uneven.
 // DM_NR_PACE=timing: display timing where the driver has it, as before; DM_NR_PACE=0: off (as soon as ready)
-int nr_vsync_get(uint64_t *vs, uint64_t *period);
+int nr_vsync_get(uint64_t *vs, uint64_t *period); int nr_vsync_quick(void);
+#include "vsync_period.h"
 static int pace_mode(void) { static int m = -1; if (m < 0) { const char *e = getenv("DM_NR_PACE"); m = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "timing") ? 1 : 2;
     NLOG("frame pacing: %s", m == 0 ? "off (DM_NR_PACE=0)" : m == 2 ? "the display's vsyncs from Choreographer" : N.dtiming ? "display timing" : "the display's vsyncs from Choreographer (no display timing)"); } return m; }
 static struct { uint64_t tgt, last_log, n, late, sum, nsum, prev; } VG;
@@ -185,22 +193,34 @@ static void pace_phase_note(int busy, uint64_t iv, uint64_t r) {
 // The vsync link (nr_link_active) off for the rest of the run once the gate's rescue has stood aside (12-10, S25+ Shield lobby: with the link the game thread
 //   slept to each vsync, the CPU and the GPU never overlapped, the GPU sat at 160 MHz and frames came 66.7 ms apart; DM_NR_LINK=0 there: 301 of 301 at 33.4 ms, 419 MHz)
 static _Atomic int g_link_rescued;
+static uint64_t rescue_until, rescue_len = 10000000000ull; static int rw_n, rw_late, rescue_tries;   // (the gate's rescue, below)
+static void rescue_reset(void) { rescue_until = 0; rescue_len = 10000000000ull; rw_n = rw_late = rescue_tries = 0; }
+static uint64_t g_link_off_at;   // (when the rescue let go of the link)
+static void rescue_undo(uint64_t now) {   // (the stall was the screen's, slow_judge, not the GPU's: what it set off in the last 5 s is taken back)
+    if (rescue_until && now + rescue_len - rescue_until < 5000000000ull) rescue_reset();
+    if (g_link_off_at && now - g_link_off_at < 5000000000ull) { g_link_off_at = 0; atomic_store(&g_link_rescued, 0); NLOG("game pacing: on the display's vsyncs again (the stall was the screen's, not the GPU's)"); }
+}
 static uint64_t vsync_gate(uint64_t *iv_out) {
     uint64_t now = mono(), vs = 0, r = 0;
     if (!nr_vsync_get(&vs, &r) || !r) { r = 16666667ull; vs = 0; }
-    uint64_t frame = want_frame_ns(), k = (frame + r / 2) / r; if (!k) k = 1;
+    uint64_t frame = want_frame_ns(), k = vp_refreshes(frame, r, nr_vsync_quick());
     // The hand-over's place in the refresh before the frame's own: eps after that vsync (Choreographer's). At 1 ms the present raced the compositor's own wake
     //   on the S25+ (Shield Route 4, gr, 60 Hz, 12-04): the present path's 'gpu' split 15.6 / 32.3 ms, about half the frames shown a refresh late, so uneven.
     //   DM_NR_PACE_GATE_US: microseconds after that vsync (kept under a refresh)
     static int64_t geps = -1; if (geps < 0) { const char *e = getenv("DM_NR_PACE_GATE_US"); geps = e && *e ? (int64_t)strtoll(e, NULL, 10) * 1000 : 1000000; if (geps < 0) geps = 0;
         NLOG("frame pacing (vsync): hand-over %.1f ms after the vsync before the frame's place", geps / 1e6); }
     uint64_t iv = k * r, eps = (uint64_t)geps + 500000ull < r ? (uint64_t)geps : r - 500000ull; *iv_out = iv; g_gate_r = r;
+    // The rate the phone gives the app moves by itself (120 Hz while touched, 60 Hz after): how often, for the log. It ends the rescue below at once: what could not
+    //   fit was measured at the other rate, and its wait (up to 160 s) went on unpaced long after the screen was itself again
+    { static uint64_t r0, last; static int ch; if (r0 && (r > r0 + r0 / 8 || r + r / 8 < r0)) { ch++;
+          if (nr_vsync_quick() && (rescue_until || rescue_tries)) { rescue_reset(); NLOG("frame pacing (vsync): the screen's rate changed (%.2f -> %.2f ms): the grid again", r0 / 1e6, r / 1e6); } }
+      r0 = r; if (ch && now - last >= 10000000000ull) { NLOG("frame pacing (vsync): the app's vsync changed its rate %d time(s), now %.2f ms", ch, r / 1e6); ch = 0; last = now; } }
     if (k < 2) return 0;   // (the display's own rate: FIFO paces it)
     // Rescue (12-10): when the GPU can not fit the interval, the gate's hold starves it: the render thread waits for a swapchain image behind the held present,
     //   the GPU idles, the governor lowers its clock and frames grow later still. S25+ Shield, Wyndon stadium lobby, native: 150 of 150 frames late, 66.7 ms
     //   apart, the GPU at 160-222 MHz; the same scene without the gate (DM_NR_PACE=0): 30 fps, 33.2 ms p50, GPU 24 ms at 67 % busy. So: half or more of 30 frames
     //   late, the gate stands aside (present at once, FIFO paces) for 10 s, then tries again; each failed try doubles the wait (to 160 s). DM_NR_PACE_RESCUE=0: off
-    static int rescue_on = -1; static uint64_t rescue_until, rescue_len = 10000000000ull; static int rw_n, rw_late, rescue_tries;
+    static int rescue_on = -1;
     if (rescue_on < 0) { const char *e = getenv("DM_NR_PACE_RESCUE"); rescue_on = !(e && !strcmp(e, "0")); }
     if (rescue_on && rescue_until) {
         if (now < rescue_until) { VG.tgt = 0; return 0; }
@@ -232,7 +252,7 @@ static uint64_t vsync_gate(uint64_t *iv_out) {
         if (rw_n >= 30) {
             if (rw_late * 2 >= rw_n) { if (rescue_tries++) rescue_len = rescue_len * 2 > 160000000000ull ? 160000000000ull : rescue_len * 2;
                 rescue_until = now + rescue_len; VG.tgt = 0;
-                if (!atomic_exchange(&g_link_rescued, 1)) NLOG("game pacing: the game's own clock from now on (frames could not fit the vsync link's interval: its wait idled the GPU and kept its clock low)");
+                if (!atomic_exchange(&g_link_rescued, 1)) g_link_off_at = now, NLOG("game pacing: the game's own clock from now on (frames could not fit the vsync link's interval: its wait idled the GPU and kept its clock low)");
                 NLOG("frame pacing (vsync): %d of %d frames late, the GPU can not fit %.1f ms: the gate stands aside for %.0f s (presents at once, FIFO paces)", rw_late, rw_n, iv / 1e6, rescue_len / 1e9); }
             else if (rw_late == 0 && rescue_tries) { rescue_tries = 0; rescue_len = 10000000000ull; }
             rw_n = rw_late = 0; } }
@@ -386,7 +406,7 @@ static int nr_pace(VkSwapchainKHR sc, VkPresentTimeGOOGLE *pt) {
     pt->presentID = (uint32_t)++g_pid; pt->desiredPresentTime = vkp_want_grid(&g_vkp, now, r, iv, iv);
     return 1;
 }
-static uint64_t g_presents;
+static uint64_t g_presents, g_body_ns;   // (g_body_ns: how long the last present took)
 uint64_t nr_present_count(void) { return __atomic_load_n(&g_presents, __ATOMIC_RELAXED); }
 void nr_present_count_add(void) { __atomic_add_fetch(&g_presents, 1, __ATOMIC_RELAXED); }   // (the PC golden player's repeats: each a frame, nr_golden.c)   // (frames presented: gr_exec.c shadow_skip's frame, on the phone and the PC player alike)
 static uint64_t present_body(const tex_t *t, double period_s, const int crop[4]);
@@ -401,7 +421,7 @@ uint64_t nr_present(const tex_t *t, double period_s, const int crop[4]) {
     if (on < 0) { const char *e = getenv("DM_HINT_NATIVE"); on = !(e && !strcmp(e, "0")) && front_frame_work; }
     if (on && exit_ns && period_s > 0) { uint64_t busy = mono() - exit_ns, gw = &g_nvn_game_work_ns ? atomic_load(&g_nvn_game_work_ns) : 0;
         int wall = nvn_hint_wall && nvn_hint_wall(); front_frame_work(!wall && gw ? gw : busy > gw ? busy : gw, (uint64_t)(period_s * 1e9)); }
-    uint64_t r = present_body(t, period_s, crop); exit_ns = mono(); return r;
+    uint64_t t0 = mono(), r = present_body(t, period_s, crop); exit_ns = mono(); g_body_ns = exit_ns - t0; return r;
 }
 // No window (Android: the game in the background, which it keeps playing by default): nothing is shown, so no swapchain paces the game. Without this it ran
 //   unpaced, and Android killed it for excessive background CPU (S25+ 12-10: "excessive cpu 136360 during 300056", the save run lost). Paced to the
@@ -410,6 +430,42 @@ static void headless_pace(void) {
     static uint64_t next; uint64_t per = g_want_ns ? g_want_ns : 33333333ull, t = mono();
     if (next > t && next - t < 1000000000ull) { struct timespec s = { 0, (long)(next - t) }; nanosleep(&s, NULL); t = next; }
     next = (next > t && next - t < 1000000000ull ? next : t) + per;
+}
+// The slow screen's frames (slow_screen.h). slow_judge: on or not, from the frame before; slow_image: 1 an image ready for this frame, 0 none (it is not shown),
+//   -1 the swapchain is gone; slow_pace: only a net, the game's own pacer holds the rate: a frame far too early waits for its time
+extern double nr_gpu_last_ms(void); uint64_t nr_done_fence(void);
+// The wait for the screen is not always in the present: with a window of two images (Scarlet, Violet) the game waits at its frame's start for the frame before last, and that one is
+//   stuck behind a picture that waits for its image. The sign: a picture still not done, a copy of under a millisecond, though the frame it shows is (W.after: that frame's fence)
+static int slow_stuck(void) { uint64_t d = nr_done_fence(); for (int i = 0; i < NSLOT; i++) if (W.after[i] && W.after[i] <= d && nrv.vkGetFenceStatus(N.dev, W.fence[i]) == VK_NOT_READY) return 1; return 0; }
+static void slow_judge(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_SLOW_SCREEN"); int off = e && !strcmp(e, "0"); on = !off && !pa_on(); if (off) NLOG("window: DM_NR_SLOW_SCREEN=0: on a screen slower than the game the game waits for each picture, as before"); }
+    double iv = want_frame_ns() / 1e6, gms = nr_gpu_last_ms();
+    if (!on || g_ss.on || !(gms > 0)) return;   // (no GPU time known: a GPU that is too slow would look the same)
+    uint64_t now = mono(); int stuck = slow_stuck(); if (!ss_frame(&g_ss, now, stuck ? iv : g_body_ns / 1e6, gms, iv)) return;
+    NLOG("window: the screen takes pictures slower than the game makes them (a frame each %.1f ms, GPU %.1f, %.1f in the present%s): the game keeps its own speed, a frame without a free image is not shown (DM_NR_SLOW_SCREEN=0: as before)", iv, gms, g_body_ns / 1e6, stuck ? ", a picture waits for its image" : "");
+    rescue_undo(now);
+}
+static int slow_image(uint32_t s, uint32_t *idx) {
+    if (PT.on) { pthread_mutex_lock(&PT.mu); int busy = PT.head != PT.tail || PT.busy; pthread_mutex_unlock(&PT.mu); if (busy) return 0; }
+    if (nrv.vkGetFenceStatus(N.dev, W.fence[s]) != VK_SUCCESS) return 0;
+    if (!SH.held) {
+        if (!SH.f) { VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; if (nrv.vkCreateFence(N.dev, &fi, NULL, &SH.f)) { SH.f = VK_NULL_HANDLE; return 0; } }
+        pthread_mutex_lock(&g_scmu); VkResult r = nrv.vkAcquireNextImageKHR(N.dev, W.sc, 0, VK_NULL_HANDLE, SH.f, &SH.idx); pthread_mutex_unlock(&g_scmu);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) return -1;
+        if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return 0;
+        SH.held = 1; }
+    if (nrv.vkGetFenceStatus(N.dev, SH.f) != VK_SUCCESS) return 0;
+    nrv.vkResetFences(N.dev, 1, &SH.f); SH.held = 0; *idx = SH.idx; return 1;
+}
+static void slow_note(int shown) {
+    static uint64_t last, n, out; uint64_t t = mono(); n++; out += !shown;
+    if (ss_shown(&g_ss, t, shown)) { NLOG("window: the screen keeps up again: every frame shown"); VG.tgt = 0; rescue_reset(); last = n = out = 0; return; }
+    if (!last) last = t; else if (t - last >= 10000000000ull) { NLOG("window: slow screen: %llu frames in %.0f s, %llu of them not shown", (unsigned long long)n, (t - last) / 1e9, (unsigned long long)out); last = t; n = out = 0; }
+}
+static void slow_pace(void) {
+    static uint64_t was; uint64_t per = want_frame_ns(), t = mono();
+    if (was && t > was && t - was < per / 4 * 3 && per < 1000000000ull) { struct timespec ts = { 0, (long)(was + per - t) }; nanosleep(&ts, NULL); t = mono(); }
+    was = t;
 }
 static uint64_t present_body(const tex_t *t, double period_s, const int crop[4]) {
     g_presents++; g_want_ns = period_s > 0 ? (uint64_t)(period_s * 1e9 + 0.5) : 0;
@@ -437,12 +493,17 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
         if (ww > 0 && wh > 0 && ((uint32_t)ww != W.ww || (uint32_t)wh != W.wh)) { NLOG("window: %ux%u -> %dx%d: swapchain made again", W.ww, W.wh, ww, wh); sc_drop(); } }
 #endif
     if (!W.sc && !swap_job(1, win, srgb)) { pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
-    uint32_t s = W.slot; W.slot = (W.slot + 1) % NSLOT;
+    slow_judge();
+    uint32_t s = W.slot, idx = 0; int slow = g_ss.on;
+    if (slow) { int got = slow_image(s, &idx);
+        if (got < 0) { sc_lost_note("acquire"); sc_drop(); pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
+        slow_note(got); if (!got) { g_fg_shown = 1; pthread_mutex_unlock(&g_wmu); slow_pace(); return nr_last_fence(); } }
+    W.slot = (W.slot + 1) % NSLOT;
     nrv.vkWaitForFences(N.dev, 1, &W.fence[s], VK_TRUE, UINT64_MAX);
     VkSemaphore asem = W.acq[s], xsem[3] = { W.acqx[s][0], W.acqx[s][1], W.acqx[s][2] }; int pa = pa_on();
     if (pa) { pa_release(s); pthread_mutex_lock(&PT.mu); PA.pause = 0; pthread_cond_broadcast(&PT.cv); pthread_mutex_unlock(&PT.mu); }
     uint64_t ta = pl_on() ? mono() : 0;
-    uint32_t idx; VkResult r = pa ? pa_take(s, 1000000000ull, &idx, &asem) : acquire(W.acq[s], 1000000000ull, &idx);
+    VkResult r = slow ? VK_SUCCESS : pa ? pa_take(s, 1000000000ull, &idx, &asem) : acquire(W.acq[s], 1000000000ull, &idx);
     if (ta) pl_add(0, (mono() - ta) / 1e6);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) { sc_lost_note(r == VK_ERROR_SURFACE_LOST_KHR ? "acquire (surface lost)" : "acquire"); sc_drop(); pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { pthread_mutex_unlock(&g_wmu); return nr_last_fence(); }
@@ -450,7 +511,7 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
         if (x->scaled) { float fx = nr_img_sx(x), fy = nr_img_sy(x); cx = (int32_t)(cx * fx + 0.5f); cy = (int32_t)(cy * fy + 0.5f); cw = (int32_t)(cw * fx + 0.5f); ch = (int32_t)(ch * fy + 0.5f); if (cw < 1) cw = 1; if (ch < 1) ch = 1; } }   // (resolution scale: the game's crop in the image's pixels)
     // frame generation (nr_fg.c): pictures between the frame before and this one, each shown before it on an image of its own (none free within 4 ms: fewer)
     uint32_t imgs[4] = { idx }; int npic = 0, fg = nr_fg_on() && g_refresh && nr_fg_ready(x->fmt, (uint32_t)cw, (uint32_t)ch);
-    if (fg && nr_fg_history() >= 2) { int want = nr_fg_pictures(g_refresh, g_iv);
+    if (fg && !slow && nr_fg_history() >= 2) { int want = nr_fg_pictures(g_refresh, g_iv);
         for (int k = 0; k < want && k < 3; k++) { VkResult r2 = pa ? pa_take(s, 0, &imgs[1 + k], &xsem[k]) : acquire(W.acqx[s][k], 4000000ull, &imgs[1 + k]); if (r2 != VK_SUCCESS && r2 != VK_SUBOPTIMAL_KHR) break; npic++; } }
     nrv.vkResetFences(N.dev, 1, &W.fence[s]);
     VkCommandBuffer cb = W.cb[s];
@@ -484,14 +545,14 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
     for (int k = 0; k < 4; k++) ws[k] = VK_PIPELINE_STAGE_TRANSFER_BIT;
     for (int k = 0; k < npic; k++) wsem[1 + k] = xsem[k];
     for (int j = 0; j < nshow; j++) ssem[j] = W.done[order[j]];
-    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = (uint32_t)(1 + npic), .pWaitSemaphores = wsem, .pWaitDstStageMask = ws, .commandBufferCount = 1, .pCommandBuffers = &cb,
+    VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = slow ? 0 : (uint32_t)(1 + npic), .pWaitSemaphores = wsem, .pWaitDstStageMask = ws, .commandBufferCount = 1, .pCommandBuffers = &cb,
                         .signalSemaphoreCount = (uint32_t)nshow, .pSignalSemaphores = ssem };
     VkPresentTimeGOOGLE pt; memset(&pt, 0, sizeof pt); pthread_mutex_lock(&g_scmu); int timed = nr_pace(W.sc, &pt); pthread_mutex_unlock(&g_scmu);   // (the first shown: the frame's own time; the others an interval / nshow apart)
-    uint64_t gate = 0; if ((!timed || pace_mode() == 2) && pace_mode()) { uint64_t iv = 0; gate = vsync_gate(&iv); if (iv) g_iv = iv; }   // (no display timing: the hand-over's own time)
+    uint64_t gate = 0; if (!slow && (!timed || pace_mode() == 2) && pace_mode()) { uint64_t iv = 0; gate = vsync_gate(&iv); if (iv) g_iv = iv; }   // (no display timing: the hand-over's own time)
     g_fg_shown = made ? nshow : 1;
     uint64_t sp = (timed || gate) && nshow > 1 ? g_iv / (uint64_t)nshow : 0;
     pthread_mutex_lock(&g_nr_qmu);
-    nrv.vkQueueSubmit(N.q, 1, &si, W.fence[s]);
+    W.after[s] = nr_last_fence(); nrv.vkQueueSubmit(N.q, 1, &si, W.fence[s]);
     pthread_mutex_unlock(&g_nr_qmu);
     r = VK_SUCCESS;
     for (int j = 0; j < nshow && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR); j++) {
@@ -504,7 +565,7 @@ static uint64_t present_body(const tex_t *t, double period_s, const int crop[4])
         r = nr_queue_present(&pi); }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) sc_drop();
     else if (r == VK_SUBOPTIMAL_KHR && W.rot) { static uint64_t last; uint64_t now = mono(); if (now - last > 1000000000ull) { last = now; NLOG("window: turned the other way: swapchain made again"); sc_drop(); } }   // (the phone flipped: the turn changed)
-    pthread_mutex_unlock(&g_wmu);
+    pthread_mutex_unlock(&g_wmu); if (slow) slow_pace();
     if (fg) { static uint64_t last; uint64_t now = mono(); if (now - last >= 10000000000ull) { uint64_t gn, pl; nr_fg_counts(&gn, &pl);
         if (last) NLOG("frame generation: %llu pictures made in 10 s, %llu frames without one (%dx now)", (unsigned long long)gn, (unsigned long long)pl, nshow > 1 ? nshow : 1 + npic); last = now; } }
     if (g_presents == 1 || g_presents % 1800 == 0) NLOG("present %llu (%ux%u texture on a %ux%u window)", (unsigned long long)g_presents, x->w, x->h, W.ext.width, W.ext.height);
@@ -525,7 +586,7 @@ int nr_has_window(void) { return front_metal_layer && front_metal_layer() != NUL
 //   about every second with vsync pacing (78 over 50 ms in 2 min, "GPU sync" ~41 ms in them) against 27 with pacing off, all of those in one area change.
 //   Now with vsync pacing and Choreographer running, the game starts each frame on a vsync, `vsyncs` 60 Hz refreshes after the last (at once when it is already
 //   behind). DM_NR_LINK=0: the game's own clock, as before.
-int nr_vsync_wait_ticks(uint64_t ticks, uint64_t timeout_ns);
+int nr_vsync_wait_iv(uint64_t iv, uint64_t timeout_ns);
 int nr_link_active(void) {
     static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_LINK"); on = !(e && !strcmp(e, "0")); }
     if (!on || pace_mode() != 2 || atomic_load(&g_link_rescued)) return 0;
@@ -537,10 +598,9 @@ int nr_link_wait_tick(int vsyncs, uint64_t timeout_ns) {
     uint64_t vs, r; if (!nr_vsync_get(&vs, &r) || !r) return 0;
     if (vsyncs < 1) vsyncs = 1;
     // the interval the present gate paces to (the hold the game layer asked for with the last present: a load's hold, the 60 fps controller's 2 slots), at least
-    //   the game's own present interval; in the display's refreshes: 2 at 60 Hz for a 30 fps frame, 4 at 120 Hz
+    //   the game's own present interval
     uint64_t want = want_frame_ns(), iv = (uint64_t)vsyncs * 16666667ull; if (want > iv) iv = want;
-    uint64_t ticks = (iv + r / 2) / r;
-    return nr_vsync_wait_ticks(ticks ? ticks : 1, timeout_ns);
+    return nr_vsync_wait_iv(iv, timeout_ns);
 }
 uint32_t nr_present_qos(void) { return 0; }
 void nr_present_wait(uint64_t ticket) { (void)ticket; }   // (nr_present hands each frame to the queue before it returns)

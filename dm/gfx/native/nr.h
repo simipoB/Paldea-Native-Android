@@ -232,6 +232,10 @@ struct nr_shader;
 int nr_vs_layer_ok(struct nr_shader *vs);           // its gl_Layer variant can be made (gr_vk.c DM_GR_LAYERED)
 void nr_img_half(nr_img *x);                 // this target kept at half the 3D targets' scale from the frame's end on (gr_vk.c DM_GR_HALF: one costly full-screen pass's own target)
 void nr_res_host(float s);                    // the settings' 3D render scale (0.25 .. 1), applied at a frame's end (native renderer)
+void nr_res_game(float share, int lowest);    // the game's own automatic level drew this frame at this share of the width (host/pal_res.c); lowest: it can go no lower
+int nr_res_limits(double *budget);            // what its judge is given: the frame's budget, ms; 0: wait, the scale here is on its way back up
+float nr_res_heat_left(void);                 // what the phone's heat leaves of it (nr_res_heat)
+float nr_res_total(void);                     // the scale and the game's own level together
 // Upscaling at the scale's boundary (nr_sgsr.c, optional: weak here): a scaled image sampled by a pass drawing into full-size targets is read through its twin,
 // filled by nr_sgsr_up outside any pass (it returns the twin, or NULL: the scaled image is bound as before). g_nr_sgsr_bind: set by nr_exec.c around such a draw's bindings
 int nr_sgsr_on(void) __attribute__((weak));

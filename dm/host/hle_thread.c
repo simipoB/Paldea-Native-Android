@@ -94,6 +94,7 @@ static thr_t *g_all;
 static thr_t *g_main_thr;   // the game's main thread (svc_thread_main_init; never freed)
 extern __thread _Atomic int dm_host_work;   // declared in hle.h too; defined in hle_nvn.c
 static _Atomic uint64_t g_preempt_n, g_preempt_ns, g_preempt_cap;   // same-core preemption yields: count, total wait, cap hits (svc_thread)
+static int g_preempt_on;   // DM_PREEMPT, else the game profile's core_preempt (read once in svc_thread_main_init)
 
 static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
 // Lock and wait SVC statistics (DM_SVC_STATS=1, off by default; perf-1124 fable-game-deep.md S-1). The S25+ wait profiles put Shield's main thread 1.5-3.5 ms a frame
@@ -123,14 +124,14 @@ static void ss_wake_lat(uint64_t d) {
 static struct { int type; void *obj; } g_h[MAX_H];
 static pthread_key_t g_keythr;
 static uint64_t g_next_id = 0x51;
-// Lock wake path (DM_SVC_WAKE; perf-1124 fable-game-deep.md section 3, item 1). locked (the default for v1.0): as before, one list of all waiting threads, and a woken
+// Lock wake path (DM_SVC_WAKE; perf-1124 fable-game-deep.md section 3, item 1). locked (the default until 12-31): one list of all waiting threads, and a woken
 //   thread is signalled while the waker still holds G, so it wakes only to sleep again on G until the waker lets go: two wake-ups per hand-over. The S25+ wait profiles
 //   show the main thread 4-6 % of its frame runnable inside ArbitrateLock and 1-2 % in ArbitrateUnlock. after: (a) ArbitrateUnlock 0x1b, SignalProcessWideKey 0x1d and
 //   SignalToAddress 0x35 queue the threads they wake (up to 16; more are signalled at once) and signal them right after letting G go, so the woken thread finds G free;
 //   (b) the waiting threads hang in 64 lists by lock address / condition key / address and one for WaitSynchronization, so finding the waiters of one lock no longer
 //   walks every waiting thread of the process. Who is woken, in what order (priority, then first come), the lock owner hand-over, timeouts and CancelSynchronization
 //   are decided exactly as before, under G; only the moment the host thread is signalled moves. A thread record is freed only once its queued signals went out (wref).
-//   The same in every game (shared engine). Measure with DM_SVC_STATS=1 (wake latency) before turning it on anywhere. Read once in svc_thread_main_init
+//   The same in every game (shared engine); the default since 12-31, as in Galar 1.2.5 and Arceus 1.2.4 (tests/t_svc_wake.c, thread sanitizer too; DM_SVC_STATS=1 shows the wake latency). Read once in svc_thread_main_init
 static int g_wake_after;
 #define WB_N 65               // waiting-thread lists: 64 by address or key, the last for synchronization waits; with DM_SVC_WAKE=locked everything is in list 0
 static thr_t *g_wait[WB_N];   // All waiting threads (lock / condition / address / synchronization)
@@ -321,6 +322,7 @@ uintptr_t gate_host_stack(uintptr_t sp) {
 //   the game's stack; the span is free then, as the only switch onto the game's stack is dm_thread_enter. Otherwise (a host thread, already on the span, the main
 //   thread) fn runs where it is. DM_PRESENT_HOST_STACK=0: always where it is
 void *dm_call_on_stack(void *(*fn)(void *), void *a, uintptr_t top);
+#if defined(__aarch64__)
 __asm__(
     ".text\n"
     ".p2align 2\n"
@@ -336,6 +338,9 @@ __asm__(
     "    mov sp, x29\n"
     "    ldp x29, x30, [sp], #16\n"
     "    ret\n");
+#else   // (the lock tests on a PC: never on a game stack)
+void *dm_call_on_stack(void *(*fn)(void *), void *a, uintptr_t top) { (void)top; return fn(a); }
+#endif
 int dm_guest_as_contains(uintptr_t a);   // hle_svc.c
 void *dm_on_thread_stack(void *(*fn)(void *), void *a) {
     static int on = -1; if (on < 0) { const char *e = getenv("DM_PRESENT_HOST_STACK"); on = !(e && !strcmp(e, "0")); }
@@ -485,9 +490,10 @@ uint32_t svc_thread_main_init(void) {
     pthread_key_create(&g_keythr, NULL);
     qos_map_init();
     { const char *e = getenv("DM_SVC_STATS"); g_ss_on = e && atoi(e) > 0; if (g_ss_on) LOG("DM_SVC_STATS=1: lock and wait SVC counts, time to take the SVC lock and wake latency, a line every 10 s"); }
-    { const char *e = getenv("DM_SVC_WAKE"); g_wake_after = e && !strcmp(e, "after");
-      if (e && strcmp(e, "after") && strcmp(e, "locked")) LOG("[RED] DM_SVC_WAKE=%s: not after / locked; locked", e);
-      else if (e) LOG("DM_SVC_WAKE=%s: %s", e, g_wake_after ? "lock wakes signalled after the SVC lock is let go, waiters listed by address" : "lock wakes signalled under the SVC lock (as before)"); }
+    { const char *e = getenv("DM_SVC_WAKE"); g_wake_after = !e || !*e || !strcmp(e, "after");
+      if (e && *e && strcmp(e, "after") && strcmp(e, "locked")) LOG("[RED] DM_SVC_WAKE=%s: not after / locked; locked", e);
+      else LOG("[svc] %s", g_wake_after ? "a woken thread is signalled after the SVC lock is let go, waiters listed by address (DM_SVC_WAKE=locked: under it, as before)" : "lock wakes signalled under the SVC lock, as before (DM_SVC_WAKE=locked)"); }
+    { const char *e = getenv("DM_PREEMPT"); g_preempt_on = e ? atoi(e) != 0 : DM_GAME_CORE_PREEMPT; }
     pause_install();
     thr_t *t = calloc(1, sizeof *t);
     pthread_cond_init(&t->cv, NULL); pthread_cond_init(&t->pcv, NULL); atomic_store(&t->wref, 1);
@@ -901,10 +907,9 @@ int svc_thread(int num, uint64_t *regs) {
     int r = svc_thread_impl(num, regs);
     if (g_ss_on) ss_tick();
     thr_t *me = pthread_getspecific(g_keythr);
-    static int on = -1; if (on < 0) { const char *e = getenv("DM_PREEMPT"); on = e ? atoi(e) != 0 : DM_GAME_CORE_PREEMPT; }
     // Not only "whom did this SVC wake": when a higher-priority thread of the same core is already running (busy, not waiting, at the time of the signal), on hardware the calling thread does not get the CPU at all.
     // Metroid Dread: with the dispatcher thread busy, the main thread's "unlink the holders" request woke nobody, the object was freed right away, and the dispatcher later walked the freed holders in WaitAny and crashed
-    if (me && on) {
+    if (me && g_preempt_on) {
         uint64_t t0 = now_ns(); int w = dm_yield_to_core_peers(5000);
         if (w) { if (w < 0) g_preempt_cap++; g_preempt_n++; g_preempt_ns += now_ns() - t0; }
     }

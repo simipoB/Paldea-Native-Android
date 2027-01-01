@@ -788,7 +788,7 @@ static struct { uint64_t frame; uint32_t w, h, cf, df; } g_crumb[32]; static _At
 __attribute__((weak)) void dm_crash_note(int in_game);
 __attribute__((weak)) void dm_nr_lost_note(void);   // (android_main.c: counted for the older-engine fallback, nr_fallback.h)
 uint64_t nr_sub_splits(void); uint64_t nr_upload_bytes(void); uint64_t nr_last_fence(void);
-static uint64_t nr_done_fence(void) { return g_fence_done; }
+uint64_t nr_done_fence(void) { return __atomic_load_n(&g_fence_done, __ATOMIC_RELAXED); }   // (the last submission seen finished; nr_api.c slow_stuck too)
 __attribute__((noreturn)) void nr_device_lost(const char *where, int r) {
     static _Atomic int once; if (atomic_exchange(&once, 1)) { for (;;) pause(); }   // (one thread reports; the others stop here)
     NLOG("[RED] FATAL %s (%s, %d): the run ends here. The last passes recorded, oldest first:", r == VK_TIMEOUT ? "the GPU stopped answering" : "the GPU device is lost", where, r);

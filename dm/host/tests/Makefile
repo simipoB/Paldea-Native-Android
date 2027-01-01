@@ -67,7 +67,7 @@ linux-step: $(B)/t_steptrace_linux
 	$(B)/t_steptrace_linux
 .PHONY: linux-step
 # the lock and wait SVCs of hle_thread.c: t_condvar, its negative control, and t_svc_wake once per wake path (DM_SVC_WAKE=locked / after, T_SECS of stress
-#   each, default 10), whose "=" lines must agree
+#   each, default 10), whose "=" lines must agree. linux-thread-tsan: t_svc_wake under the thread sanitizer (setarch -R: its shadow memory wants the fixed address layout)
 T_SECS ?= 10
 LTHR = ../hle_thread.c t_condvar_stub.c t_linux_stub.c
 LDEP = $(LTHR) ../dm.h t_linux_prelude.h $(LGEN)/game_profile.h
@@ -77,6 +77,11 @@ $(B)/t_condvar_old_linux: t_condvar.c $(LDEP)
 	$(LCC) -DDM_TEST_CV_OLD_ORDER -o $@ t_condvar.c $(LTHR) -ldl
 $(B)/t_svc_wake_linux: t_svc_wake.c $(LDEP)
 	$(LCC) -o $@ t_svc_wake.c $(LTHR) -ldl
+$(B)/t_svc_wake_tsan: t_svc_wake.c $(LDEP)
+	$(LCC) -fsanitize=thread -o $@ t_svc_wake.c $(LTHR) -ldl
+linux-thread-tsan: $(B)/t_svc_wake_tsan
+	for w in locked after; do DM_SVC_WAKE=$$w T_SECS=$(T_SECS) setarch -R $(B)/t_svc_wake_tsan || exit 1; done
+.PHONY: linux-thread-tsan
 linux-thread: $(B)/t_condvar_linux $(B)/t_condvar_old_linux $(B)/t_svc_wake_linux
 	$(B)/t_condvar_linux
 	$(B)/t_condvar_old_linux

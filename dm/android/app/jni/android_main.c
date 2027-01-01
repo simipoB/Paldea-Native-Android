@@ -1330,7 +1330,7 @@ void dm_calib_window(double cpu, double gpu, double frame) {
         fprintf(stderr, "[calib] started: about %d windows of play (300 frames each) from the next one, loads and heat left out\n", CAL_NEED); return; }
     int loading = atomic_exchange(&g_load_seen, 0), th = -1;
     { char tb[96]; if (!g_th_st) thermal_text(tb, sizeof tb); if (g_th_mgr && g_th_st) th = g_th_st(g_th_mgr); }
-    extern float nr_res_scale(void) __attribute__((weak)); double sc = nr_res_scale ? nr_res_scale() : 1;
+    extern float nr_res_total(void) __attribute__((weak)); double sc = nr_res_total ? nr_res_total() : 1;   // (with a game's own levels counted)
     int done = cal_add(&g_cal, cpu, gpu, frame, sc, loading, th);
     fprintf(stderr, "[calib] window: CPU %.1f / GPU %.1f / frame %.1f ms (90th percentiles), scale %.2f%s%s: %d of %d\n", cpu, gpu, frame, sc,
             loading ? ", a load: left out" : "", th >= 3 ? ", hot: left out" : "", g_cal.n, CAL_NEED);
@@ -1348,6 +1348,19 @@ void dm_calib_window(double cpu, double gpu, double frame) {
 //   (A#98 at status "none", A#90 at 0) had cut the scale, and on Legends: Arceus that cut came before the crashes in #90. DM_HEAT_SUSTAIN=0: one reading as
 //   before. Every change is logged, and a reading the old rule would have acted on, once a minute at most
 #include "heat_trig.h"
+#include "heat_plan.h"   // this phone's own limits, for the automatic resolution (tests/t_heat_plan.c). DM_HEAT_LIGHT / DM_HEAT_MODERATE: set by hand
+static heat_plan *heat_limits(void) {
+    static heat_plan p; static int set; if (set) return &p; set = 1;
+    char model[PROP_VALUE_MAX] = ""; __system_property_get("ro.soc.model", model); p = heat_plan_for(model);
+    struct thr { float headroom; int status; };   // (AThermalHeadroomThreshold, thermal.h of API 35)
+    void *lib = dlopen("libandroid.so", RTLD_NOW); int (*get)(void *, const struct thr **, size_t *) = lib ? (int (*)(void *, const struct thr **, size_t *))dlsym(lib, "AThermal_getThermalHeadroomThresholds") : NULL;
+    const struct thr *t = NULL; size_t n = 0; float l = 0, m = 0;
+    if (get && g_th_mgr && !get(g_th_mgr, &t, &n) && t) for (size_t i = 0; i < n && i < 16; i++) { if (t[i].status == 1) l = t[i].headroom; if (t[i].status == 2) m = t[i].headroom; }
+    { const char *a = getenv("DM_HEAT_LIGHT"), *b = getenv("DM_HEAT_MODERATE"); if (a && *a) l = (float)atof(a); if (b && *b) m = (float)atof(b); }
+    heat_plan_android(&p, l, m);
+    fprintf(stderr, "heat: this phone's limits (%s): light from headroom %.2f, moderate from %.2f: there the automatic resolution gives way (DM_NR_RES_JUDGE=0: 0.70 to 0.95 on every phone)\n", p.src, (double)p.light, (double)p.moderate);
+    return &p;
+}
 static int heat_sustain(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_HEAT_SUSTAIN"); v = !(e && !strcmp(e, "0"));
     fprintf(stderr, "heat: %s\n", v ? "hot after 3 checks in a row (15 s) of thermal status moderate or worse, headroom now 0.95+ with the status raised, or the GPU's clock held (DM_HEAT_SUSTAIN=0: one reading)"
                                      : "hot at one reading of thermal status moderate or worse, or the 10 s forecast at 0.9 (DM_HEAT_SUSTAIN=0)"); } return v; }
@@ -1363,13 +1376,15 @@ static int heat_now(int saver, float cs, int *calm) {
       if (!keep && cs >= 0.25f) cs = 1.0f; }
     int why = heat_check(&h, st, hr, cs, saver, sus, calm);
     g_heat_st = st; g_heat_hr = hr == hr ? hr : -1.0f;
-    // the automatic resolution's budget (nr_tex.c nr_res_heat): full under 0.7 of the headroom, down to 70 % at 0.95; no headroom here: 85 % from status light.
-    //   Moves at most 5 % a check down and 2 % up, so a passing reading does not swing the scale. DM_NR_RES_HEAT=0: the whole budget always
-    { extern void nr_res_heat(float) __attribute__((weak)); static float cur = 1.0f, said = 1.0f; static int off = -1;
-      if (off < 0) { const char *e = getenv("DM_NR_RES_HEAT"); off = e && !strcmp(e, "0"); }
+    // the automatic resolution's budget (nr_tex.c nr_res_heat): whole until this phone's light, down to 70 % at its moderate (heat_plan.h); no headroom here: by the
+    //   status. Moves at most 5 % a check down and 2 % up, so a passing reading does not swing the scale. DM_NR_RES_HEAT=0: the whole budget always.
+    //   DM_NR_RES_JUDGE=0: the curve before 12-31, full under 0.7 of the headroom, down to 70 % at 0.95 on every phone
+    { extern void nr_res_heat(float) __attribute__((weak)); static float cur = 1.0f, said = 1.0f; static int off = -1, own;
+      if (off < 0) { const char *e = getenv("DM_NR_RES_HEAT"), *j = getenv("DM_NR_RES_JUDGE"); off = e && !strcmp(e, "0"); own = !(j && !strcmp(j, "0")); }
       if (!off && nr_res_heat) {
           float want = 1.0f;
-          if (hr == hr && hr >= 0) want = hr <= 0.7f ? 1.0f : hr >= 0.95f ? 0.7f : 1.0f - (hr - 0.7f) * 1.2f;
+          if (own) { heat_plan *pl = heat_limits(); if (sus) heat_plan_see(pl, st, hr); want = heat_plan_budget(pl, st, hr); }
+          else if (hr == hr && hr >= 0) want = hr <= 0.7f ? 1.0f : hr >= 0.95f ? 0.7f : 1.0f - (hr - 0.7f) * 1.2f;
           else if (st >= 1) want = 0.85f;
           if (want < cur - 0.05f) cur -= 0.05f; else if (want > cur + 0.02f) cur += 0.02f; else cur = want;
           nr_res_heat(cur);
@@ -2237,11 +2252,16 @@ int dm_ab_side(void) {   // the side of the frame just presented (-1: no DM_AB);
 // The target the hint session is given: three quarters of the frame, not all of it (DM_HINT_TARGET=<percent>, 100: the whole frame as before). With the whole frame
 //   the governor lowers the clocks until the work just fits it, and frames that weigh near 33 ms then go over every few frames, each a refresh late: 17-20 fps at
 //   settings that held 30 on a Mali-G925 in another Android port of a Switch game, which moved to 25 ms of 33 for its 30 fps. DM_AB=<n>:hint compares the two
+// Battery saver: 85 % (12-31, DM_HINT_SAVER=<percent>, 100: as before). It was the whole frame: every picture then takes all of it, light scenes too, and the automatic resolution
+//   (down over 95 %, nr_res_judge.h and host/pal_res.c) went down to the smallest picture and stayed there
 static int64_t hint_target(uint64_t period_ns) {
-    static int pct = -1; if (pct < 0) { const char *e = getenv("DM_HINT_TARGET"); pct = e ? atoi(e) : 75; if (pct < 30 || pct > 100) pct = 75; }
-    int ab = dm_ab("hint"); int p = ab < 0 ? (power_saver() ? 100 : pct) : ab ? 75 : 100;   // (battery saver: the whole frame, so the clocks stay as low as the frame allows)
+    static int pct = -1, saver, was; if (pct < 0) { const char *e = getenv("DM_HINT_SAVER"); saver = e ? atoi(e) : 85; if (saver < 30 || saver > 100) saver = 85;
+        e = getenv("DM_HINT_TARGET"); pct = e ? atoi(e) : 75; if (pct < 30 || pct > 100) pct = 75; }
+    int ab = dm_ab("hint"), sv = ab < 0 && power_saver(); int p = ab < 0 ? (sv ? saver : pct) : ab ? 75 : 100;
+    if (g_hint && ab < 0 && was != p + 1000 * sv) { static int said; was = p + 1000 * sv; if (said++ < 20) fprintf(stderr, "[cpu] the clocks aim at %d %% of a frame%s\n", p, sv ? " (battery saver; DM_HINT_SAVER=100: all of it, as before)" : ""); }
     return (int64_t)period_ns * p / 100;
 }
+double dm_clock_target_ms(void) { return __atomic_load_n(&g_hint, __ATOMIC_RELAXED) ? (double)__atomic_load_n(&g_hint_target, __ATOMIC_RELAXED) / 1e6 : 0; }   // (what the clocks aim at; 0: nobody asks. nr_tex.c's judge)
 static void *(*p_hint_mgr)(void); static void *(*p_hint_create)(void *, const int32_t *, size_t, int64_t);
 static int (*p_hint_target)(void *, int64_t); static int (*p_hint_report)(void *, int64_t);
 void front_frame_work(uint64_t busy_ns, uint64_t period_ns) {

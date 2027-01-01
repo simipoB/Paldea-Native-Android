@@ -1,4 +1,4 @@
-// Lock and wait SVCs under contention, for both wake paths of hle_thread.c (DM_SVC_WAKE=locked, the v1.0 default, and DM_SVC_WAKE=after: wakes signalled after the
+// Lock and wait SVCs under contention, for both wake paths of hle_thread.c (DM_SVC_WAKE=locked, the default until 12-31, and DM_SVC_WAKE=after: wakes signalled after the
 //   SVC lock is let go, waiters listed by address). The mode is read once per process, so the test runs once per mode (make GAME=<id> linux-thread runs both and
 //   compares). Guest threads are host pthreads registered with a priority (dm_test_thread_register); the mutex and condition variable are the SDK's user-mode protocol
 //   around the SVCs (as t_condvar): CAS on the lock word, ArbitrateLock 0x1a with the waiters bit, ArbitrateUnlock 0x1b; WaitProcessWideKeyAtomic 0x1c, and
@@ -128,6 +128,22 @@ static void *pingE(void *p) {
     for (int i = 0; i < nE; i++) { mx_lock(&mE); while (turnE != me) cv_wait(&mE, &kE, -1); turnE = !me; cv_signal(&kE, -1); mx_unlock(&mE); }
     return NULL;
 }
+// F: threads that end as soon as their wait returned, their handles closed: with DM_SVC_WAKE=after a waker signals a thread only once it has let the SVC lock go, and the thread may be gone
+//   by then (its timeout ran out just as the wake came: it goes on by itself), its record with it unless the queued signal keeps it. The thread sanitizer build sees a signal to a freed record
+static _Atomic uint32_t wF; static _Atomic int stopF; static _Atomic uint64_t nF, wkF;
+static void *endF(void *p) {
+    (void)p; my_tag = dm_test_thread_register(44); uint32_t s = (my_tag * 2654435761u ^ (uint32_t)mono_ns()) | 1;
+    uint64_t r = svc(0x34, (uint64_t)(uintptr_t)&wF, 2, atomic_load(&wF), 5000 + rnd(&s) % 60000, NULL);
+    if (r == 0) atomic_fetch_add(&wkF, 1); else if (r != R_TIMEOUT && r != R_BAD_STATE) err("F: WaitForAddress failed");
+    atomic_fetch_add(&nF, 1); svc(0x16, my_tag, 0, 0, 0, NULL); { uint64_t x[32] = {0}; svc_thread(0x0A, x); } return NULL;   // CloseHandle, ExitThread
+}
+static void *slotF(void *p) { (void)p; while (!atomic_load(&stopF)) { pthread_t t; if (pthread_create(&t, NULL, endF, NULL)) { usleep(1000); continue; } pthread_join(t, NULL); } return NULL; }
+static void partF(int secs) {
+    pthread_t t[6]; for (int i = 0; i < 6; i++) pthread_create(&t[i], NULL, slotF, NULL);
+    for (uint64_t end = mono_ns() + (uint64_t)secs * 1000000000ull; mono_ns() < end; ) { atomic_fetch_add(&wF, 1); svc(0x35, (uint64_t)(uintptr_t)&wF, 0, 0, (uint64_t)-1, NULL); for (volatile int k = 0; k < 3000; k++) {} }
+    atomic_store(&stopF, 1); for (int i = 0; i < 6; i++) pthread_join(t[i], NULL);
+    printf("  F: %llu threads ended right after their wait, %llu of them woken\n", (unsigned long long)nF, (unsigned long long)wkF); if (nF < 100 || wkF < 20) err("F: too few to say anything");
+}
 
 // ---------- Deterministic parts ----------
 static const int k_prio[6] = { 50, 30, 40, 30, 20, 40 };   // expected order: 4 (20), 1 and 3 (30, first come first), 2 and 5 (40), 0 (50)
@@ -204,7 +220,7 @@ int main(void) {
     const char *mode = getenv("DM_SVC_WAKE"); int secs = getenv("T_SECS") ? atoi(getenv("T_SECS")) : 10; if (secs < 1) secs = 1;
     my_tag = svc_thread_main_init();
     pthread_t wd; pthread_create(&wd, NULL, watchdog, (void *)(intptr_t)(secs + 60)); pthread_detach(wd);
-    printf("DM_SVC_WAKE=%s, stress %d s\n", mode ? mode : "(unset: locked)", secs);
+    printf("DM_SVC_WAKE=%s, stress %d s\n", mode ? mode : "(unset: after)", secs);
     deterministic();
     // Stress: A, B and C at once
     pthread_t ta[6], tp[3], tc[3], tw[4], ts; static const int pa[6] = { 30, 40, 44, 44, 50, 59 };
@@ -236,6 +252,7 @@ int main(void) {
     uint64_t de = mono_ns() - e0; getrusage(RUSAGE_SELF, &u1);
     long cs = (u1.ru_nvcsw - u0.ru_nvcsw) + (u1.ru_nivcsw - u0.ru_nivcsw);
     printf("  E: %d token hand-overs in %.1f ms: %.1f µs each, %.2f context switches each\n", 2 * nE, de / 1e6, de / 1e3 / (2.0 * nE), cs / (2.0 * nE));
+    partF(secs > 4 ? secs / 2 : 2);
     int e = atomic_load(&g_err);
     printf(e ? "FAILED: %d errors\n" : "all passed\n", e);
     fflush(stdout); _exit(e ? 1 : 0);

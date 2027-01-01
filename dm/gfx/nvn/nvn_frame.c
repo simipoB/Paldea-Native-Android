@@ -118,6 +118,16 @@ static int lag_step(int lag, int at30, int safe, int site, uint64_t fence, uint6
     if (fence > *owed) *owed = fence;
     return 2;
 }
+// DM_NVN_SYNC_LAG not set: 1 on, 0 off, -1 not known yet (no device: asked again at the next wait). A top Snapdragon 8 gets it from the quality tier; since 12-31 a Mali and an Xclipse have it from
+//   here, only while the wait is put off and not cut short (nvn_lag_safe): the GPU has its next frame in the queue before it is done with the last one. NOT measured on one of these phones
+const char *nvn_vk_gpu_name(void) __attribute__((weak));   // (NULL before the device is made)
+static int lag_gpu(const char *n) { return n && (strcasestr(n, "mali") || strcasestr(n, "immortalis") || strcasestr(n, "xclipse")); }   // (Arm's GPU, Samsung's own)
+static int lag_default(void) {
+    const char *g = nvn_vk_gpu_name ? nvn_vk_gpu_name() : ""; if (!g) return -1;
+    if (!lag_gpu(g)) return 0;
+    int on = nvn_lag_safe(); LOG("[nvn] the fence lag on this GPU (%s): %s", g, on ? "on, the frame job's wait for the frame before is put off until its own frame is in the queue (DM_NVN_SYNC_LAG=0: off)" : "off (DM_NVN_LAG_SAFE=0)");
+    return on;
+}
 static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     // 3: an acquired image's previous present (nvnWindowAcquireTexture, perf-1124 G1): the replay up to that present, then its fence; 4: a fence the game set with the
     //   replay on its own thread (sync_fence_now, G1'): the replay up to that fence's place, then the fence. Later work is not waited for in either
@@ -134,10 +144,10 @@ static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     //   game builds its next frame while the GPU still draws this one. Scarlet's field on the S25+ (12-06) waits on the fence of the frame it just submitted, 33 ms
     //   a frame: game, replay and GPU take turns, the GPU idles ~11 ms a frame at 75 % busy and its clock stays at 222 MHz of 832. Unsafe where the game rewrites
     //   memory the GPU still reads or reads back what the GPU wrote: a test switch only
-    { static int64_t lag = -1; if (lag < 0) { const char *e = getenv("DM_NVN_SYNC_LAG"); lag = e ? atoll(e) : 0; if (lag < 0 || lag > 2) lag = 0;
-          if (lag && nvn_lag_safe()) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the frame job's waits for the frame before are put off until its own frame is in the queue, every other wait is a full one (DM_NVN_LAG_SAFE=0: all of them end early, as before)", (long long)lag);
-          else if (lag) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the game's fence waits end %lld submission(s) early (an experiment)", (long long)lag, (long long)lag); }
-      int how = lag && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag ? lag_step((int)lag, 0, nvn_lag_safe(), g_lag_site, o->fence, &g_lag_owed) : 0;
+    { static int64_t lag = -1; if (lag < 0) { const char *e = getenv("DM_NVN_SYNC_LAG"); lag = e ? atoll(e) : lag_default(); if ((e && lag < 0) || lag > 2) lag = 0;
+          if (lag > 0 && e && nvn_lag_safe()) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the frame job's waits for the frame before are put off until its own frame is in the queue, every other wait is a full one (DM_NVN_LAG_SAFE=0: all of them end early, as before)", (long long)lag);
+          else if (lag > 0 && e) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the game's fence waits end %lld submission(s) early (an experiment)", (long long)lag, (long long)lag); }
+      int how = lag > 0 && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag ? lag_step((int)lag, 0, nvn_lag_safe(), g_lag_site, o->fence, &g_lag_owed) : 0;
       if (how == 2) { static int said; if (!said++) LOG("[nvn] the frame job's wait is put off until its frame is in the queue (DM_NVN_LAG_SAFE)");
           return mtl_wait(o->fence, 0) ? NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED : NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED; }
       if (how == 1) { uint64_t f = o->fence - (uint64_t)lag;

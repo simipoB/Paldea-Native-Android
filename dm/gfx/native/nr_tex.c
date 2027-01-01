@@ -293,6 +293,27 @@ static nr_img *img_make_ex(const tex_t *t, float force, VkCommandBuffer wcb) {  
     if (wcb || g_nr_sub) nr_barrier_all(cb); else nr_once_end(cb);
     return x;
 }
+// x: the registration's image once nr_img_for found it (it holds until the ID is registered again, or its image goes with its pool: nr_tex_pool_gone; gen tells a store that raced a new registration)
+typedef struct { int ok, has_v; tex_t t; view_t v; nr_img *x; uint32_t gen; } treg_t;
+static treg_t *g_treg; static int g_ntreg;
+// What a draw asks for each texture it binds (nr_tex_view, nr_tex_img), kept per thread and found again without a lock: the registration's texture and view copied
+//   out, the view worked out and searched, the sampler, 2-3 locks a texture, came out the same draw after draw (profile 12-17: 7-10 % of the replay thread).
+//   An entry holds while its texture ID and sampler ID have not been registered again (their counters) and no image was made again, dropped or freed (g_img_gen);
+//   the counters move inside g_tmu after the change and are read before it is taken, so an entry made meanwhile is only made once more. DM_NR_VIEW_CACHE=0: off; =check: each hit worked out again
+//   the long way and compared (a RED line for the first that differ)
+enum { TGEN = 1 << 20, SGEN = 1 << 12, VC = 1024, IC = 1024 };
+static _Atomic uint32_t g_tgen[TGEN + 1], g_sgen[SGEN + 1], g_img_gen = 1;
+static void gen_up(_Atomic uint32_t *g) { atomic_fetch_add_explicit(g, 1, memory_order_release); }
+typedef struct { int tid, sid, kind; uint32_t tg, sg, ig; float scale; nr_img *x; VkImageView v; VkSampler s; const uint8_t *mem; uint64_t size; } vc_t;
+typedef struct { int tid; uint32_t tg, ig; nr_img *x; } ic_t;
+typedef struct { vc_t v[VC]; ic_t i[IC]; } bind_cache;
+static int g_vc_check; static _Atomic uint64_t g_vc_hits, g_vc_bad;
+static bind_cache *bind_cache_get(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_VIEW_CACHE"); g_vc_check = e && !strcmp(e, "check"); on = !(e && !strcmp(e, "0"));
+        NLOG("texture binds: %s", !on ? "worked out for each draw (DM_NR_VIEW_CACHE=0)" : g_vc_check ? "kept, each one found again compared with the long way (DM_NR_VIEW_CACHE=check)" : "kept and found again without a lock (DM_NR_VIEW_CACHE=0: worked out for each draw, as before)"); }
+    static __thread bind_cache *t; if (!t && on) t = calloc(1, sizeof *t);   // (one per drawing thread, kept as long as the game)
+    return t;
+}
 static pthread_cond_t g_pre_cv = PTHREAD_COND_INITIALIZER;   // (with g_tmu: an image the upload-ahead worker had in hand is done)
 static void pre_wait_locked(nr_img *x) { while (x && x->pre) pthread_cond_wait(&g_pre_cv, &g_tmu); }
 nr_img *nr_img_for(const tex_t *t) {
@@ -314,7 +335,7 @@ static void reg_forget(void);   // (below, with the registrations)
 void nr_grave_add(int kind, uint64_t h, uint64_t h2);   // (below: freed some frames later)
 static uint64_t g_pre_unused;   // (below)
 static void pre_used(nr_img *x);   // (below: an image uploaded ahead and never drawn gives its bytes back to the worker's budget)
-static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes); static void reg_forget(void);   // (reg_forget: below, with the registrations)
+static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes);
 void nr_tex_pool_gone(const void *base, uint64_t size) { imgs_gone(base, size, 0, NULL); }
 // The phone is short of memory (nr_memory.c, at a frame's end on the drawing thread): the images uploaded ahead and not drawn yet; the first draw of one makes and uploads it as if it had never been ahead
 int nr_img_drop_ahead(uint64_t *bytes) { return imgs_gone(NULL, 0, 1, bytes); }
@@ -336,7 +357,7 @@ static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes
         for (int i = 0; i < x->nviews; i++) if (x->views[i].v) nr_grave_add(1, (uint64_t)(uintptr_t)x->views[i].v, 0);
         atomic_fetch_sub(&g_img_bytes, x->bytes); freed += x->bytes; n++;
         free(x->views); x->mem = NULL; x->next = gone; gone = x; }
-    if (gone) reg_forget();
+    if (gone) { reg_forget(); gen_up(&g_img_gen); }   // (a registration, or a thread's own bind cache, must not find an image that is freed here)
     while (gone) { nr_img *x = gone; gone = x->next; free(x); }
     pthread_mutex_unlock(&g_tmu);
     if (bytes) *bytes = freed;
@@ -759,9 +780,6 @@ VkImageView nr_view_get(nr_img *x, VkImageViewType vt, VkFormat fmt, uint32_t lv
 }
 
 // ---------- Registrations ----------
-// x: the registration's image once nr_img_for found it (it holds until the ID is registered again, or the image is freed: imgs_gone; gen tells a store that raced a new registration)
-typedef struct { int ok, has_v; tex_t t; view_t v; nr_img *x; uint32_t gen; } treg_t;
-static treg_t *g_treg; static int g_ntreg;
 static void reg_forget(void) { for (int i = 0; i < g_ntreg; i++) if (g_treg[i].x && !g_treg[i].x->mem) g_treg[i].x = NULL; }   // (under g_tmu, before the images are freed. Until 12-31 a registration kept its freed image's address, and a bind of that ID afterwards read freed memory)
 typedef struct { int ok; samp_par p; VkSampler s, sn; float sb; } sreg_t;   // (sb: the scale bias s / sn were made with)
 static sreg_t *g_sreg; static int g_nsreg;
@@ -770,7 +788,7 @@ void nr_reg_tex(int id, const tex_t *t, const view_t *v) {
     if (id < 0 || id > (1 << 20)) return;
     pthread_mutex_lock(&g_tmu);
     if (id >= g_ntreg) { int n = id + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
-    treg_t *e = &g_treg[id]; e->ok = t != NULL; if (t) e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->x = NULL; e->gen++;
+    treg_t *e = &g_treg[id]; e->ok = t != NULL; if (t) e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->x = NULL; e->gen++; gen_up(&g_tgen[id]);
     pthread_mutex_unlock(&g_tmu);
     // test (DM_NR_PREUPLOAD_TEST=1, golden_play: its recordings never initialize textures): each registered packaged texture handed to the upload-ahead worker when
     //   the next submission begins (nr_tex_pre_test_flush: the recording's memory and fills before it are in place by then, as a game's data is at its texture's
@@ -793,11 +811,18 @@ static int treg_img(int id, tex_t *t, view_t *v, int *has_v, nr_img **xo) {
     *xo = x; return ok;
 }
 nr_img *nr_tex_img(int tid) {   // (the image alone, without copying the texture and view out: once made, it is all a draw's hazard / scale checks ask for)
-    if (!tid) return NULL;
+    if (tid <= 0 || tid > TGEN || (N.tex_pool_n && tid >= N.tex_pool_n)) return NULL;
+    bind_cache *bc = bind_cache_get(); ic_t *c = bc ? &bc->i[tid & (IC - 1)] : NULL;
+    uint32_t tg = atomic_load_explicit(&g_tgen[tid], memory_order_acquire), ig = atomic_load_explicit(&g_img_gen, memory_order_acquire);
+    if (c && c->tid == tid && c->tg == tg && c->ig == ig) {
+        if (g_vc_check) { tex_t t; view_t v; int hv; nr_img *y; atomic_fetch_add(&g_vc_hits, 1); if (!treg_img(tid, &t, &v, &hv, &y) || y != c->x) { if (atomic_fetch_add(&g_vc_bad, 1) < 8) NLOG("[RED] bind cache: texture ID %d has another image now", tid); } }
+        return c->x; }
     nr_img *x = NULL; pthread_mutex_lock(&g_tmu);
-    if (tid >= 0 && tid < g_ntreg && g_treg[tid].ok && (!N.tex_pool_n || tid < N.tex_pool_n)) x = g_treg[tid].x;
-    pthread_mutex_unlock(&g_tmu); if (x) return x;
-    tex_t t; view_t v; int hv = 0; return treg_img(tid, &t, &v, &hv, &x) ? x : NULL; }
+    if (tid < g_ntreg && g_treg[tid].ok) x = g_treg[tid].x;
+    pthread_mutex_unlock(&g_tmu);
+    if (!x) { tex_t t; view_t v; int hv = 0; if (!treg_img(tid, &t, &v, &hv, &x)) x = NULL; }
+    if (c && x) *c = (ic_t){ tid, tg, ig, x };
+    return x; }
 int nr_treg(int id, tex_t *t, view_t *v, int *has_v) {
     int ok = 0; pthread_mutex_lock(&g_tmu);
     if (id >= 0 && id < g_ntreg && g_treg[id].ok && (!N.tex_pool_n || id < N.tex_pool_n)) { *t = g_treg[id].t; *v = g_treg[id].v; *has_v = g_treg[id].has_v; ok = 1; }
@@ -809,7 +834,7 @@ void nr_reg_samp(int id, const samp_par *p) {
     pthread_mutex_lock(&g_tmu);
     if (id >= g_nsreg) { int n = id + 256; g_sreg = realloc(g_sreg, n * sizeof *g_sreg); memset(g_sreg + g_nsreg, 0, (n - g_nsreg) * sizeof *g_sreg); g_nsreg = n; }
     sreg_t *e = &g_sreg[id];
-    if (!e->ok || memcmp(&e->p, p, sizeof *p)) { e->p = *p; e->ok = 1; e->s = e->sn = VK_NULL_HANDLE; }   // (the old Vulkan samplers are kept: a pending draw may hold them)
+    if (!e->ok || memcmp(&e->p, p, sizeof *p)) { e->p = *p; e->ok = 1; e->s = e->sn = VK_NULL_HANDLE; gen_up(&g_sgen[id]); }   // (the old Vulkan samplers are kept: a pending draw may hold them)
     pthread_mutex_unlock(&g_tmu);
 }
 static VkSamplerAddressMode wrapm(int w) {
@@ -919,10 +944,22 @@ VkImageView nr_tex_view(int tid, const spv_res *r, int storage, VkSampler *smp, 
     tex_t t; view_t v; int hv = 0;
     if (smp) *smp = VK_NULL_HANDLE;
     nr_img *x;
+    // (kept from an earlier draw: only what is asked of the image itself at each use, its content's freshness and the store bookkeeping, is left. Not for storage
+    //   images, a twin's reads, or an image whose content is not in place)
+    bind_cache *bc = !storage && smp && tid > 0 && tid <= TGEN && sid >= 0 && sid <= SGEN ? bind_cache_get() : NULL; vc_t *c = NULL;
+    uint32_t tg = 0, sg = 0, ig = 0; float rs = 0; const int vk_ = vkind(r); VkImageView cv = VK_NULL_HANDLE; VkSampler cs = VK_NULL_HANDLE;
+    if (bc) {
+        c = &bc->v[((uint32_t)tid * 0x9e3779b1u ^ (uint32_t)sid * 0x85ebca6bu ^ (uint32_t)vk_ << 7) >> 7 & (VC - 1)];
+        tg = atomic_load_explicit(&g_tgen[tid], memory_order_acquire); sg = atomic_load_explicit(&g_sgen[sid], memory_order_acquire); ig = atomic_load_explicit(&g_img_gen, memory_order_acquire); rs = nr_res_scale();
+        if (c->v && c->tid == tid && c->sid == sid && c->kind == vk_ && c->tg == tg && c->sg == sg && c->ig == ig && c->scale == rs && (!N.tex_pool_n || tid < N.tex_pool_n)) {
+            x = c->x; int ok = x->uploaded && !x->pre_bytes && !(g_nr_sgsr_bind && x->scaled && x->sgsr_ok && x->twin_img);
+            if (ok && x->span && !x->gpu && reup_on()) { uint64_t now = nvn_dirty_now(); if (now != x->seen) { if (nvn_dirty_since_span(x->span, c->mem, c->size, x->stamp)) ok = 0; else x->seen = now; } }
+            if (ok && g_vc_check) { cv = c->v; cs = c->s; }
+            else if (ok) { nr_img_read(x); *smp = c->s; return c->v; } } }
     if (!tid || !treg_img(tid, &t, &v, &hv, &x)) return VK_NULL_HANDLE;
     if (!x || !x->img) return VK_NULL_HANDLE;
     nr_img_ready(x, &t);
-    if (g_nr_sgsr_bind && !storage && x->scaled && x->sgsr_ok && x->twin_img) x = x->twin_img;   // (DM_NR_SGSR: read through its upscaled twin)
+    if (g_nr_sgsr_bind && !storage && x->scaled && x->sgsr_ok && x->twin_img) { x = x->twin_img; c = NULL; }   // (DM_NR_SGSR: read through its upscaled twin)
     if (storage && !(x->usage & VK_IMAGE_USAGE_STORAGE_BIT)) { NRED_ONCE(134, "a storage image over a texture made without the image flag (format %d): not bound", x->fmt); return VK_NULL_HANDLE; }
     if (storage) { nr_img_gpu_write(x); nr_img_overwritten(x); } else nr_img_read(x);   // (store bookkeeping, nr_exec.c)
     int fmt_n = hv && v.set_format ? v.format : t.d.format;
@@ -956,6 +993,9 @@ VkImageView nr_tex_view(int tid, const spv_res *r, int storage, VkSampler *smp, 
     if (storage) for (int i = 0; i < 4; i++) sw[i] = (uint8_t)(2 + i);   // (storage views take no swizzle)
     VkImageView view = nr_view_get(x, VT[vkind(r)], f, lvl, nl, lay, nlay, sw, asp);
     if (smp && !storage) *smp = nr_samp(sid, nr_fmt_is_int(f) || (asp & VK_IMAGE_ASPECT_STENCIL_BIT) || !fmt_linear(f));
+    if (cv) { uint64_t n = atomic_fetch_add(&g_vc_hits, 1) + 1; if ((view != cv || *smp != cs) && atomic_fetch_add(&g_vc_bad, 1) < 8) NLOG("[RED] bind cache: texture ID %d, sampler %d, kind %d differ from the long way", tid, sid, vk_);
+        if (n == 1000 || !(n % 1000000)) NLOG("bind cache: %llu hits checked, %llu differ", (unsigned long long)n, (unsigned long long)atomic_load(&g_vc_bad)); }
+    if (c && view && *smp && t.mem) *c = (vc_t){ tid, sid, vk_, tg, sg, ig, rs, x, view, *smp, t.mem, t.L.size };
     return view;
 }
 VkBufferView nr_tex_bview(int tid, int sclass) {
@@ -1038,7 +1078,7 @@ static int res_remake(nr_img *x, float f, VkCommandBuffer cb, nr_img *pre) {   /
     pthread_mutex_lock(&g_tmu);
     nr_grave_add(0, (uint64_t)(uintptr_t)x->img, (uint64_t)(uintptr_t)x->dmem); atomic_fetch_sub(&g_img_bytes, x->bytes); x->bytes = n->bytes;
     for (int i = 0; i < x->nviews; i++) if (x->views[i].v) nr_grave_add(1, (uint64_t)(uintptr_t)x->views[i].v, 0);
-    free(x->views); x->views = NULL; x->nviews = 0;
+    free(x->views); x->views = NULL; x->nviews = 0; gen_up(&g_img_gen);
     x->img = n->img; x->dmem = n->dmem; x->w = n->w; x->h = n->h; x->levels = n->levels; x->scaled = n->scaled; x->usage = n->usage; x->cflags = n->cflags; x->fixed = n->fixed; x->twin = n->twin;
     pthread_mutex_unlock(&g_tmu);
     free(n->views); free(n);
@@ -1057,7 +1097,7 @@ void nr_img_undrop(nr_img *x) {
     pthread_mutex_lock(&g_tmu);
     nr_grave_add(0, (uint64_t)(uintptr_t)x->img, (uint64_t)(uintptr_t)x->dmem); atomic_fetch_sub(&g_img_bytes, x->bytes); x->bytes = n->bytes;
     for (int i = 0; i < x->nviews; i++) if (x->views[i].v) nr_grave_add(1, (uint64_t)(uintptr_t)x->views[i].v, 0);
-    free(x->views); x->views = NULL; x->nviews = 0;
+    free(x->views); x->views = NULL; x->nviews = 0; gen_up(&g_img_gen);
     x->img = n->img; x->dmem = n->dmem; x->w = n->w; x->h = n->h; x->levels = n->levels; x->scaled = 0; x->drop = 0; x->nodrop = 1;
     x->usage = n->usage; x->cflags = n->cflags; x->fixed = n->fixed; x->twin = n->twin; x->uploaded = 0; x->gpu = 0;
     pthread_mutex_unlock(&g_tmu);
@@ -1113,12 +1153,15 @@ static void res_request(float f) {   // (a new scale wanted: made ahead, swapped
 }
 // The automatic scale: the GPU's time per frame (nr_core.c) against the frame's budget (DM_FPS_TARGET: 30 or 60, DM_NR_RES_BUDGET=<ms> overrides), judged every
 // 2 s of frames: above 90 % of the budget a step down; below 60 % (and below 80 % once the step up's extra pixels are counted) for 6 s a step up. Steps of 10 %
+// Since 12-31 by nr_res_judge.h: the clocks are asked to take 75 % of the frame whatever the picture, so a scale once lowered by a heavy moment or by warmth never found
+//   its way back up. DM_NR_RES_JUDGE=0: the rule before, the rest of nr_res_frame
 // The first step down is the shadow maps drawn every other frame (gr_exec.c shadow_skip: Sword / Shield's 1024 x 1024 map was 4.2 ms of a 25 ms frame on a hot
 // S25+, 12-06), before any pixels go; on the way up, the last step is the shadows every frame again. Only with DM_NR_SHADOW_HALF=auto (=1: always, a test):
 //   off by default since 12-13. Sword / Shield fit their shadow cascades to the camera, so a skipped frame lit the scene with the frame before's map under this
 //   frame's matrices: shadow edges and self-shadowing jumped every other frame while moving (Galar #456 #461 Mali-G715, #465 Mali-G57 at 11 fps, #466
 //   Adreno 619: 'flickers, sometimes stronger, sometimes none', as the step came and went with the GPU's load). The scale steps the resolution instead
-static const float RES_STEPS[] = { 1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.33f, 0.25f };
+#include "nr_res_judge.h"   // (RES_STEPS, rj_step)
+static res_judge g_rj;
 static int shadow_half_mode(void) { static int m = -2; if (m == -2) { const char *e = getenv("DM_NR_SHADOW_HALF"); m = e && !strcmp(e, "auto") ? -1 : e && *e && atoi(e) ? 1 : 0; } return m; }
 int nr_shadow_half(void) { int m = shadow_half_mode(); return m >= 0 ? m : g_shadow_half; }   // (gr_exec.c: the shadow maps every other frame now)
 double nr_gpu_last_ms(void);
@@ -1126,6 +1169,24 @@ double nr_gpu_last_ms(void);
 //   down, and warmed into its clock caps over a long session. 1.0 = the whole budget
 static _Atomic float g_res_heat = 1.0f;
 void nr_res_heat(float f) { if (f > 0.5f && f <= 1.0f) atomic_store(&g_res_heat, f); }
+extern double dm_clock_target_ms(void) __attribute__((weak));   // (android_main.c: the time the clocks are set for; 0: nobody asks)
+static float set_top(void) { float hs = res_host(); if (!(hs > 0)) return 1; float w = (float)(int)(hs * 20 + 0.5f) / 20; return w > 0.99f ? 1 : w < 0.25f ? 0.25f : w; }   // (the settings' scale, in steps of 5 %)
+static double res_whole(void) {   // (what a frame may take, the heat not counted)
+    static double b0 = -1;
+    if (b0 < 0) { const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"), *cp = getenv("DM_FPS_CAP"); double v = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); b0 = v < 4 ? 33.3 : v; }
+    return b0;
+}
+// ---------- A game with an automatic resolution of its own (Scarlet / Violet: host/pal_res.c judges its levels). Every frame it leaves its level to the GPU's time it says so here, and this one
+//   stands aside at the settings' scale: both judged the same GPU time, and each took the other's step for its own. At the game's lowest level this one goes on below it, and the game's level
+//   waits there until this one is back (nr_res_limits). Half a second without a word and it is ours again ----------
+static _Atomic uint64_t g_game_ns; static _Atomic float g_game_share = 1.0f; static _Atomic int g_game_low;
+static uint64_t res_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+void nr_res_game(float share, int lowest) { atomic_store(&g_game_share, share); atomic_store(&g_game_low, lowest); atomic_store(&g_game_ns, res_now()); }
+static int res_game_on(void) { uint64_t t = atomic_load(&g_game_ns), n; return t && ((n = res_now()) < t || n - t < 500000000ull); }
+float nr_res_total(void) { return nr_res_scale() * (res_game_on() ? atomic_load(&g_game_share) : 1.0f); }   // (what the 3D is drawn at, of its full width, both counted)
+float nr_res_heat_left(void) { return atomic_load(&g_res_heat); }
+// what the game's judge is given: the frame's budget (the heat apart: nr_res_heat_left). 0: this renderer is still on its way to the settings' scale
+int nr_res_limits(double *budget) { *budget = res_whole(); return !__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) || nr_res_scale() > set_top() - 0.001f; }
 // The automatic scale's floor: DM_NR_RES_MIN, raised to 70 % on Mali (Arm's vendor ID: Arm's own driver and PanVK alike). Lumiose Native on a Mali-G610 MC6
 //   (Infinix GT 20 Pro, panvk v1.1.9, 12-17) lost the GPU in battle twice, 20 and 110 frames after auto stepped from 70 to 60 %, after a whole battle at 70 %;
 //   the same floor here (12-17). DM_NR_RES_MALI_MIN in env.txt sets the Mali floor (0.25 .. 1). Also android_main.c nr_auto_floor; before the device: DM_NR_RES_MIN
@@ -1144,6 +1205,18 @@ float nr_res_floor(void) {
     float mali_min = mali_floor(0);
     return g_res_min > mali_min ? g_res_min : mali_min;
 }
+// One check by nr_res_judge.h: the GPU's average against the whole frame
+static void res_judged(double avg, double whole, int uneven, float heat) {
+    double aim = dm_clock_target_ms ? dm_clock_target_ms() : 0; if (aim > whole) aim = 0;   // (60 wanted, 30 held: the clocks follow the longer frame, and to be as quick as that says nothing about 60)
+    rj_in in = { .avg = avg, .whole = whole, .target = aim, .cur = g_res_cur, .top = set_top(), .floor = nr_res_floor(), .heat = heat, .uneven = uneven };
+    res_judge was = g_rj; int why; float want = rj_step(&g_rj, &in, &why);
+    if ((why == RJ_SLOW || why == RJ_UNEVEN) && shadow_half_mode() < 0 && !g_shadow_half) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every other frame first", avg, whole); g_shadow_half = 1; g_rj = was; g_rj.cool = 1; g_rj.up_ok = 0; return; }
+    if (why != RJ_STAY) { static const char *const W[] = { "", "too slow: lower", "shown unevenly: lower", "the phone is warm: lower", "room: higher", "as quick as the clocks were asked to be: higher" }; static int said;
+        if (said++ < 200) NLOG("resolution scale: GPU %.1f ms of %.1f, the clocks aim at %.1f, heat leaves %.0f %%: %s, %.0f -> %.0f %%", avg, whole, aim, in.heat * 100, W[why], g_res_cur * 100, want * 100);
+        res_request(want); return; }
+    static int light; light = g_shadow_half && shadow_half_mode() < 0 && g_res_cur >= rj_top(&g_rj, in.top, in.floor) - 0.001f && avg < 0.6 * whole ? light + 1 : 0;   // (the shadow maps' share counted as 20 %)
+    if (light >= 3) { NLOG("resolution scale: GPU %.1f ms of %.1f: shadow maps every frame again", avg, whole); g_shadow_half = 0; light = 0; g_rj.cool = 2; }
+}
 void nr_res_frame(void) {
     grave_tick(); nr_pool_late_frame();
     if (g_nr_sub || !N.dev) return;
@@ -1154,26 +1227,37 @@ void nr_res_frame(void) {
         NLOG("resolution scale: %d target%s kept at half the 3D targets' scale (DM_GR_HALF)", n, n == 1 ? "" : "s"); }
     if (atomic_load(&g_rp.state) == 2) { res_apply_with(g_rp.f, 1); return; }   // (the helper's images ready: swapped in now)
     float hs = res_host();
-    if (hs > 0) { float want = (float)(int)(hs * 20 + 0.5f) / 20; if (want > 0.99f) want = 1; if (want < 0.25f) want = 0.25f;   // (the settings' scale: the ceiling under auto)
+    if (hs > 0) { float want = set_top();   // (the settings' scale: the ceiling under auto)
         if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED) ? want != g_res_cur : g_res_cur > want + 0.001f) { res_request(want); return; } }
     { float m = mali_floor(1); if (g_res_cur < m - 0.001f) { res_request(m); return; } }   // (started under it: a fixed scale)
     if (!__atomic_load_n(&g_res_auto, __ATOMIC_RELAXED)) return;
-    static double sum; static int n, up_ok, cool; static double budget0 = -1;
-    if (budget0 < 0) { double budget; const char *b = getenv("DM_NR_RES_BUDGET"), *t = getenv("DM_FPS_TARGET"); const char *cp = getenv("DM_FPS_CAP"); budget = b ? atof(b) : 1000.0 / (cp && atoi(cp) == 40 ? 40 : t && atoi(t) == 60 ? 60 : 30); if (budget < 4) budget = 33.3; budget0 = budget; }
+    static double sum; static int n, up_ok, cool; static float left; int game = res_game_on();   // (left: what the 3D was drawn at when the game's own levels were last judged)
+    if (game) { left = nr_res_total();
+        if (!atomic_load(&g_game_low)) { sum = 0; n = up_ok = cool = 0; g_shadow_half = 0; g_rj = (res_judge){ 0 }; float top = set_top();
+            if (g_res_cur < top - 0.001f) { if (atomic_load(&g_rp.state) == 0) NLOG("resolution scale: the game's own levels are judged now: back to %d %%", (int)(top * 100 + 0.5f)); res_request(top); }
+            return; } }
     double g = nr_gpu_last_ms(); if (g > 0 && g < 1000) { sum += g; n++; }
     if (n < 60) return;
     double avg = sum / n; sum = 0; n = 0;
     extern _Atomic uint64_t g_nr_shown_total, g_nr_uneven_total; static uint64_t sh0, un0;   // (read every check, also while cooling: each check judges its own frames)
     uint64_t sh = atomic_load(&g_nr_shown_total), un = atomic_load(&g_nr_uneven_total), dsh = sh - sh0, dun = un - un0; sh0 = sh; un0 = un;
-    if (cool > 0) { cool--; return; }
-    double budget = budget0 * atomic_load(&g_res_heat);
+    static int judge = -1; if (judge < 0) { const char *e = getenv("DM_NR_RES_JUDGE"); judge = !(e && !strcmp(e, "0"));
+        NLOG("resolution scale: %s", judge ? "judged against the whole frame; heat takes 10 or 20 %, no more; up again once the GPU is as quick as the clocks were asked to be (DM_NR_RES_JUDGE=0: the rule before)"
+                                           : "the rule before 12-31 (DM_NR_RES_JUDGE=0): heat narrows the budget, up only under 60 % of it"); }
+    if (!judge && cool > 0) { cool--; return; }
+    float heat = game ? 1 : atomic_load(&g_res_heat);   // (under the game's lowest level: its level counts the heat)
+    double budget = res_whole() * (judge ? 1 : heat);
+    if (!game && left > 0) { float to = left, d = g_res_cur; left = 0;   // (just after the game's own: straight to about what it needed, not 10 % at a time)
+        for (int i = 0; i < RJ_N; i++) if (RES_STEPS[i] < d - 0.02f && RES_STEPS[i] >= to - 0.03f && RES_STEPS[i] >= nr_res_floor() - 0.001f) d = RES_STEPS[i];
+        if (avg > 0.9 * budget && d < g_res_cur) { NLOG("resolution scale: the game's own levels are not judged any more, GPU %.1f ms of %.1f: %d %%, as they had it", avg, budget, (int)(d * 100 + 0.5f)); res_request(d); g_rj.cool = cool = 1; return; } }
     // Frames shown unevenly (nr_api.c: display timing, more than half a refresh off) while the GPU takes over 70 % of the budget count as over it: a frame
     //   handed over on time whose GPU work needs 26 ms of 33 lands a refresh late whenever the submission starts a little later (Shield's Hammerlocke-like town on
     //   the S25+, 12-08: 300 frames handed over, 0 late, 74-155 shown unevenly a 10 s, GPU 25-26 ms with its clock held at 51 %; at 90 % of the budget nothing
     //   ever stepped). The scale that was uneven is not gone back to for 2 minutes. DM_NR_RES_EVEN=0: the GPU's time alone, as before
     static int even_on = -1; static float even_cap; static int even_hold;
     if (even_on < 0) { const char *e = getenv("DM_NR_RES_EVEN"); even_on = !(e && !strcmp(e, "0")); }
-    int uneven = even_on && dsh >= 30 && dun * 20 > dsh && avg > 0.7 * budget;   // (over 5 % of the frames shown)
+    int uneven = !game && even_on && dsh >= 30 && dun * 20 > dsh && avg > 0.7 * budget;   // (over 5 % of the frames shown)
+    if (judge) { res_judged(avg, budget, uneven, heat); return; }
     if (even_hold > 0 && --even_hold == 0) even_cap = 0;
     if (uneven) { even_cap = g_res_cur; even_hold = 60;   // (60 checks of 2 s)
         static int said; if (said++ < 20) NLOG("resolution scale: %llu of %llu frames shown unevenly with the GPU at %.1f ms of %.1f: lighter", (unsigned long long)dun, (unsigned long long)dsh, avg, budget); }

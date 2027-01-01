@@ -1310,6 +1310,16 @@ static int gr_hooks_game(module_t *m, int64_t p0, int64_t p1, int force) {
     return n;
 }
 static int gr_hooks(module_t *m, int64_t p0, int64_t p1) { return gr_hooks_game(m, p0, p1, 0); }
+// Scarlet / Violet 4.0.0: one automatic resolution (pal_res.c): the function that steps the game's own level once a frame starts in ours. DM_PAL_RES=0: the game's and the renderer's, each by itself
+#include "pal_res.h"
+static int pal_res_hook(module_t *m, int64_t p0, int64_t p1) {
+    const char *e = getenv("DM_PAL_RES"); if (e && !strcmp(e, "0")) { LOG("%s: DM_PAL_RES=0: the game's automatic resolution and the renderer's, each by itself", m->name); return 0; }
+    static const uint64_t so[4] = { 0x293dc08, 0x293dc0c, 0x293dc10, 0x293dc14 }; static const uint32_t ow[4] = { 0xd10143ffu, 0x6d0223e9u, 0xf90023f3u, 0xa9037bfdu };   // (SUB SP / STP D9, D8 / STR X19 / STP X29, X30)
+    if (!words_are(m, p0, p1, so, ow, 4)) { LOG("[RED] %s: one automatic resolution not applied: +%#llx differs from 4.0.0's code or was rewritten: the game's and the renderer's, each by itself", m->name, (unsigned long long)so[0]); return 0; }
+    if (!pal_res_install(m->base + so[0])) { LOG("[RED] %s: one automatic resolution not applied (no page for the game's own step)", m->name); return 0; }
+    LOG("%s: one automatic resolution: the game's own levels, judged by the host; the renderer's stands aside and goes on below the lowest of them (+%#llx; DM_PAL_RES=0: each by itself)", m->name, (unsigned long long)so[0]);
+    return 1;
+}
 // Scarlet's Switch 2 program (build e91d29b5): its frame code (main+0x17f60 .., once a frame; read from the instructions) runs at 60 on its own: the frame settings'
 //   byte +0x20 (LDRSB W21 at +0x18044) is the frame-time index, 0 there (present interval index + 1 = 1, ADD W1, W21, #1 at +0x18060, the phone log's "present
 //   interval set by the game 1"). Its byte +0x21 (LDRB W10 at +0x18048) turns on the game's own variable step: the index for the step is then taken from the
@@ -1346,7 +1356,7 @@ static int builtin_patches(module_t *m, uint64_t lim, int64_t p0, int64_t p1, in
             if (!strncasecmp(m->build_id, "e91d29b57c7d7cb6407ff46bdf44957f", 32)) { LOG("%s: Switch 2 program: no built-in Switch 1 patches; the game renderer's game 5 table (build %.32s)", m->name, m->build_id); return n + gr_hooks_game(m, p0, p1, 5); }
             LOG("[RED] %s: the game 5 table is for Scarlet's Switch 2 main e91d29b5 only, not build %.32s: not applied", m->name, m->build_id); }
         LOG("%s: Switch 2 program: no built-in Switch 1 patches, no game renderer hooks (build %.32s)", m->name, m->build_id); return n; } }   // (the program ID: main loads before the sdk, whose spec string dm_sdk_ounce reads)
-    if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1) + pal_lua60(m, p0, p1) + pal_quality(m, p0, p1) + gr_hooks(m, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
+    if (pfps_build(m->build_id)) return n + paldea_fps_patch(m, lim, p0, p1) + pal_lua60(m, p0, p1) + pal_quality(m, p0, p1) + pal_res_hook(m, p0, p1) + gr_hooks(m, p0, p1);   // (Scarlet / Violet 4.0.0: none of the Sword / Shield patches below are its)
     if (!strncasecmp(m->build_id, "aee8f150dda1b5a838806e1a5ea6827a", 32)) return n + arc_wide(m, lim, p0, p1) + arc_res(m, p0, p1) + arc_wide_render(m, p0, p1) + arc_pool_retry(m, lim, p0, p1) + arc_scale(m, lim, p0, p1) + gr_hooks(m, p0, p1);   // (Legends: Arceus 1.1.1: its 60 is hle_nvn.c arc_step, not the Sword / Shield patch; the game renderer after its patches)
     n += wide_patch(m, lim, p0, p1);
     n += galar_shadow_patch(m, p0, p1) + galar_draw_patch(m, p0, p1) + galar_step_pin(m, p0, p1);
