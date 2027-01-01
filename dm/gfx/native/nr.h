@@ -209,7 +209,7 @@ typedef struct nr_img {
     uint64_t stamp, seen; const void *span;   // (CPU-filled: the dirty-page generation of the uploaded content, the last check, its tracked range: nr_img_ready)
     VkImageUsageFlags usage; VkImageCreateFlags cflags; uint8_t fixed; VkFormat twin;   // (cflags: as made, for imageless framebuffers, nr_rp.c)
       // fixed: 1 not mutable, 2 views only in fmt / twin (a format list: keeps Adreno's UBWC, Mali's AFBC)
-    uint64_t st_fr; int st_lastp; uint8_t st_n, st_kcur, wr_k; uint32_t st_id, wr_sig;   // (stores left out, nr_exec.c: this frame's count of passes drawing into it, the current one's k, the last writer's k, its pass's set of targets)
+    uint64_t st_fr; int st_lastp; uint8_t st_n, st_kcur, wr_k; uint32_t st_id, wr_sig; uint8_t st_read;   // (stores left out, nr_exec.c: this frame's count of passes drawing into it, the current one's k, the last writer's k, its pass's set of targets; st_read: what a pass drew into it was read at least once: always stored)
     int wr_p; uint8_t wr_s, wr_skipped;   // the pass that last drew into it (its place in the frame + 1, 0 none), the attachment slot, whether its store was left out (nr_exec.c)
     nr_view *views; int nviews;
     struct nr_img *next;
@@ -238,6 +238,14 @@ int nr_sgsr_on(void) __attribute__((weak));
 nr_img *nr_sgsr_up(VkCommandBuffer cb, nr_img *scaled) __attribute__((weak));
 extern int g_nr_sgsr_bind;                          // a scale other than 1 is possible this run
 void nr_res_frame(void);                      // each frame's end (nr_exec_frame_end): the automatic scale, and objects freed once no frame in flight uses them
+// Reading the pixel under the one drawn (texelFetch at gl_FragCoord), at a resolution scale. The translated shaders take gl_FragCoord to the game's full size and the
+//   coordinates back down, cut to whole numbers both times: at 70 % one column and one row in seven came out one short, so 27 % of the pixels of every full-screen
+//   step read their neighbour (12-31). Their other mode, asked for by a negative scale, adds the rest of the division back and lands on the pixel itself: used where the
+//   image is as large as the pass's targets. The scale a hair smaller (2e-6): a pixel centre that divides to a whole number (3.5 / 0.7) stays past it on every GPU,
+//   whatever its division's last bit, and the texture's size, which the shaders divide by the same scale and cut, stays the game's (a hair larger: 1919 for 1920, and
+//   the steps that find their pixel by the size, water reflections among them, were off by one over most of the picture). DM_NR_PIXEL_EXACT=0: as before
+int nr_pixel_exact(void);   // nr_exec.c
+static inline float nr_px_scale(float s) { return s * 0.999998f; }
 static inline float nr_img_sx(const nr_img *x) { return x && x->scaled ? (float)x->w / (float)x->lw : 1.0f; }
 static inline float nr_img_sy(const nr_img *x) { return x && x->scaled ? (float)x->h / (float)x->lh : 1.0f; }
 nr_img *nr_img_twin(nr_img *x);               // x at the game's size (x itself when it is not scaled; NULL: not made)

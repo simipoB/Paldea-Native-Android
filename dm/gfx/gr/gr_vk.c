@@ -952,7 +952,8 @@ static void gr_sup(gr_vk_cb *c, const gr_bindings *B, nr_prog *pr, int compute) 
     for (int st = compute ? 5 : 0; st < (compute ? 6 : 2); st++) { nr_shader *sh = pr->sh[st]; if (!sh) continue; int base = st == 0 ? nfrag : 0;
         for (int i = 0; i < sh->nres; i++) { int k = sh->sidx[i]; if (k < 0 || 1 + base + k >= 73) continue;
             int tid = res_tid_gr(c, B, st, &sh->res[i], &sh->how[i]); nr_img *x = tid ? nr_tex_img(tid) : NULL;
-            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1; } } }
+            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1;
+                if (st == 1 && P.scaled && x->w == P.w && x->h == P.h && sh->res[i].kind != SPV_RES_IMG && nr_pixel_exact()) { rs[0] = nr_px_scale(P.scx); rs[1 + base + k] = -rs[0]; } } } }   // (nr.h)
     if (!any) return;
     uint8_t *m = cb_arena(c, 192 + 73 * 16, 256, &g_gsup_b, &g_gsup_o); if (!m) { g_gsup_b = VK_NULL_HANDLE; return; }
     memset(m, 0, 192 + 73 * 16); int32_t fc = nfrag; memcpy(m + 176, &fc, 4);

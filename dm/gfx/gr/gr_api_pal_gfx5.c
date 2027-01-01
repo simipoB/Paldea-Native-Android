@@ -31,6 +31,10 @@ static void pk_call(uint64_t *X, pk_v *VQ, const void *fn) {
     palk_tramp(&f, fn);
     X[0] = f.x[0]; X[1] = f.x[1]; memcpy(VQ, f.q, 4 * sizeof(pk_v));
 }
+// The fence lag (nvn_frame.c DM_NVN_SYNC_LAG) here (12-31, read in main+0xcd0e30 .. 0xcd0f84): the game keeps two copies of a frame's data (o+0x90 .. +0xd0, two of 32 bytes,
+//   picked by o+0xd0), waits for the frame before (the two waits), submits this one, presents, acquires, and only then counts down what lets the next frame be written.
+//   The plain lag ended the waits early, so the next frame could be written over one the GPU was still drawing. Now they are put off, not shortened
+void nvn_lag_site(int on); void nvn_lag_finish(void);
 #define PK_CALL(off) pk_call(X, VQ, (const void *)(g_gr_main + (off)))
 #define PK_CALLP(p) pk_call(X, VQ, (const void *)(p))
 #define PK_NVN(slot, name) ((const void *)NVNCALL(slot, name, void (*)(void)))
@@ -1137,14 +1141,14 @@ palk_ret palk_frame_job(uint64_t a0, uint64_t a1) {
     if (X[0] == 0) goto L_cd0e98;   // cd0e88 cbz x0, #0xcd0e98
     X[8] = (uint64_t)(*(uint64_t *)(uintptr_t)(X[21] + (uint64_t)(0)));   // cd0e8c ldr x8, [x21]
     X[1] = (uint64_t)(0xffffffffffffffffull);   // cd0e90 mov x1, #-1
-    PK_CALLP(PK_NVN(0x475d9d0, nvnSyncWait));   // cd0e94 blr x8
+    nvn_lag_site(1); PK_CALLP(PK_NVN(0x475d9d0, nvnSyncWait)); nvn_lag_site(0);   // cd0e94 blr x8 (put off with the fence lag on: below)
     L_cd0e98: X[8] = (uint64_t)(uint32_t)(*(uint8_t *)(uintptr_t)(X[19] + (uint64_t)(232)));   // cd0e98 ldrb w8, [x19, #0xe8]
     if ((uint32_t)(uint64_t)(uint32_t)X[8] == 0) goto L_cd0eb4;   // cd0e9c cbz w8, #0xcd0eb4
     X[0] = (uint64_t)(*(uint64_t *)(uintptr_t)(X[19] + (uint64_t)(240)));   // cd0ea0 ldr x0, [x19, #0xf0]
     if (X[0] == 0) goto L_cd0eb4;   // cd0ea4 cbz x0, #0xcd0eb4
     X[8] = (uint64_t)(*(uint64_t *)(uintptr_t)(X[21] + (uint64_t)(0)));   // cd0ea8 ldr x8, [x21]
     X[1] = (uint64_t)(0xffffffffffffffffull);   // cd0eac mov x1, #-1
-    PK_CALLP(PK_NVN(0x475d9d0, nvnSyncWait));   // cd0eb0 blr x8
+    nvn_lag_site(1); PK_CALLP(PK_NVN(0x475d9d0, nvnSyncWait)); nvn_lag_site(0);   // cd0eb0 blr x8
     L_cd0eb4: X[8] = (uint64_t)(uint32_t)(*(uint32_t *)(uintptr_t)(X[28] + (uint64_t)(208)));   // cd0eb4 ldr w8, [x28, #0xd0]
     X[8] = (uint64_t)(X[28] + (X[8] << 5));   // cd0eb8 add x8, x28, x8, lsl #5
     X[8] = (uint64_t)(*(uint64_t *)(uintptr_t)(X[8] + (uint64_t)(144)));   // cd0ebc ldr x8, [x8, #0x90]
@@ -1186,6 +1190,8 @@ palk_ret palk_frame_job(uint64_t a0, uint64_t a1) {
     *(uint32_t *)(uintptr_t)(X[21] + (uint64_t)(384)) = (uint32_t)(uint64_t)(uint32_t)X[8];   // cd0f4c str w8, [x21, #0x180]
     L_cd0f50: *(uint32_t *)(uintptr_t)(X[22] + (uint64_t)(264)) = (uint32_t)(uint64_t)(uint32_t)X[8];   // cd0f50 str w8, [x22, #0x108]
     X[0] = (uint64_t)(*(uint64_t *)(uintptr_t)(X[28] + (uint64_t)(0)));   // cd0f54 ldr x0, [x28]
+    // (ours, not the game's: a wait put off above is made here in full, before anything of the frame before is let go or the next frame may be written)
+    nvn_lag_finish();
     PK_CALL(0xcd197c);   // cd0f58 bl #0xcd197c
     X[0] = (uint64_t)(X[23]);   // cd0f5c mov x0, x23
     PK_CALL(0x343c340);   // cd0f60 bl #0x343c340

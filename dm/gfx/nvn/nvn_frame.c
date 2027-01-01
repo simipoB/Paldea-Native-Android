@@ -98,6 +98,26 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
                 (unsigned long long)cnt[3], cnt[3] ? ns[3] / 1e6 / cnt[3] : 0, 0); LOG("[prof] of them fenced inside a command list: %llu (%.1f ms each)", (unsigned long long)inl, inl ? inl_ns / 1e6 / inl : 0); inl = inl_ns = 0; memset(cnt, 0, sizeof cnt); memset(ns, 0, sizeof ns); } } }
     return r;
 }
+// ---------- Scarlet / Violet: the fence lag without the overwrite (12-31; DM_NVN_LAG_SAFE=0: the plain lag as before) ----------
+// The game keeps two copies of what it fills for each frame (the copy is frame & 1), so frame n + 1 is written where frame n - 1 was. Its frame job (gr_api_pal_gfx5.c
+//   palk_frame_job) waits for frame n - 1, submits frame n, presents, acquires, and only then lets the next frame be written. The plain lag ended that wait a submission
+//   early: the next frame could be written over the one the GPU was still drawing. Here the job's waits are put off, not shortened: frame n goes to the queue at once (the
+//   GPU has its next work ready), then frame n - 1 is waited for in full before the job says it is done. Any other wait of the game (a picture it reads back) is a full one,
+//   and so are the job's where it is the game's own: with the older engine (DM_RENDERER=old) and in Scarlet's Switch 2 program. lag_step is the rule by itself (tests/t_lag_safe.c)
+static _Thread_local int g_lag_site; static _Thread_local uint64_t g_lag_owed;
+int nvn_lag_safe(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_LAG_SAFE"); v = DM_PORT_PALDEA && !(e && !strcmp(e, "0")); } return v; }
+void nvn_lag_site(int on) { g_lag_site = on; }   // (the job's two waits, between on and off)
+void nvn_lag_finish(void) {   // (before the job lets the next frame be written; counted as the sync wait it is: nvn_work.h takes it out of the frame's work)
+    uint64_t f = g_lag_owed; if (!f) return; g_lag_owed = 0;
+    uint64_t t0 = now_ns(), d; mtl_wait(f, UINT64_MAX); d = now_ns() - t0; atomic_fetch_add(&g_wait_sync_ns, d); atomic_fetch_add(&g_st_sync_ns, d); t_sync_ns += d; }
+// lag_step: how a wait for a fence is made: 0 in full, 1 a submission early (the plain lag), 2 put off (*owed: the newest fence put off)
+static int lag_step(int lag, int at30, int safe, int site, uint64_t fence, uint64_t *owed) {
+    if (!lag || at30) return 0;
+    if (!safe) return 1;
+    if (!site) return 0;
+    if (fence > *owed) *owed = fence;
+    return 2;
+}
 static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     // 3: an acquired image's previous present (nvnWindowAcquireTexture, perf-1124 G1): the replay up to that present, then its fence; 4: a fence the game set with the
     //   replay on its own thread (sync_fence_now, G1'): the replay up to that fence's place, then the fence. Later work is not waited for in either
@@ -114,8 +134,13 @@ static NVNsyncWaitResult sync_wait_(const sync_t *o, uint64_t timeout) {
     //   game builds its next frame while the GPU still draws this one. Scarlet's field on the S25+ (12-06) waits on the fence of the frame it just submitted, 33 ms
     //   a frame: game, replay and GPU take turns, the GPU idles ~11 ms a frame at 75 % busy and its clock stays at 222 MHz of 832. Unsafe where the game rewrites
     //   memory the GPU still reads or reads back what the GPU wrote: a test switch only
-    { static int64_t lag = -1; if (lag < 0) { const char *e = getenv("DM_NVN_SYNC_LAG"); lag = e ? atoll(e) : 0; if (lag < 0 || lag > 2) lag = 0; if (lag) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the game's fence waits end %lld submission(s) early (an experiment)", (long long)lag, (long long)lag); }
-      if (lag && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag) { uint64_t f = o->fence - (uint64_t)lag;
+    { static int64_t lag = -1; if (lag < 0) { const char *e = getenv("DM_NVN_SYNC_LAG"); lag = e ? atoll(e) : 0; if (lag < 0 || lag > 2) lag = 0;
+          if (lag && nvn_lag_safe()) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the frame job's waits for the frame before are put off until its own frame is in the queue, every other wait is a full one (DM_NVN_LAG_SAFE=0: all of them end early, as before)", (long long)lag);
+          else if (lag) LOG("[nvn] DM_NVN_SYNC_LAG=%lld: the game's fence waits end %lld submission(s) early (an experiment)", (long long)lag, (long long)lag); }
+      int how = lag && timeout && o->fence != UINT64_MAX && o->fence > (uint64_t)lag ? lag_step((int)lag, 0, nvn_lag_safe(), g_lag_site, o->fence, &g_lag_owed) : 0;
+      if (how == 2) { static int said; if (!said++) LOG("[nvn] the frame job's wait is put off until its frame is in the queue (DM_NVN_LAG_SAFE)");
+          return mtl_wait(o->fence, 0) ? NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED : NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED; }
+      if (how == 1) { uint64_t f = o->fence - (uint64_t)lag;
           if (mtl_wait(f, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;
           return mtl_wait(f, timeout) ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; } }
     if (mtl_wait(o->fence, 0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED;

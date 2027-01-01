@@ -141,7 +141,15 @@ static int g_pidx; static uint64_t g_st_skipped, g_st_late;
 //   for good, as the effect kept the garbage). seen then starts again, so a place is left out only after 3 frames with every draw made
 uint64_t nr_pso_absent(void);
 static uint64_t g_st_abs0, g_st_held; static int g_st_calm;
-static int st_warm(void) { return g_st_calm < 1 || nr_pso_absent() != g_st_abs0; }
+// 12-31: nor in a near-empty frame (a loading screen: 7 to 16 draws, against 190 and more in a field; DM_NR_ST_QUIET=<draws>, 40; 0: as before). The game goes on drawing
+//   maps for the world there that nothing reads yet; they were learnt as unneeded, and the first frame of the world read them unstored. Nothing is lost: leaving stores
+//   out of such a frame saves nothing worth having
+extern uint64_t g_nr_draws_total; uint64_t gr_draws_total(void) __attribute__((weak));
+static int g_st_quiet = 1; static int st_place(void), storeskip_on(void);
+static int st_quiet_max(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_ST_QUIET"); v = e && *e ? atoi(e) : 40; if (v < 0) v = 0;
+    if (storeskip_on()) NLOG("stores left out: %s; %s", st_place() ? "learnt by the place alone (DM_NR_ST_PLACE=1)" : "only of images nothing has ever read (DM_NR_ST_PLACE=1: learnt by the place alone, as before)", v ? "nothing learnt and nothing left out in near-empty frames (DM_NR_ST_QUIET=0: there too)" : "in near-empty frames too (DM_NR_ST_QUIET=0)"); } return v; }
+static void st_quiet_frame(void) { static uint64_t was; uint64_t n = g_nr_draws_total + (gr_draws_total ? gr_draws_total() : 0); g_st_quiet = n - was < (uint64_t)st_quiet_max(); was = n; }   // (at a frame's end, for the next)
+static int st_warm(void) { return g_st_quiet || g_st_calm < 1 || nr_pso_absent() != g_st_abs0; }
 static int g_end_line;   // (DM_NR_LOGPASS: the line that ended the pass)
 static void pass_end_(void);
 #define pass_end() (g_end_line = __LINE__, pass_end_())
@@ -222,9 +230,14 @@ static int clear_whole(void) {   // the scissor (if any) covers the whole target
 // ---------- Stores left out: a pass's attachment whose content nothing reads afterwards is not written back (STORE_OP_DONT_CARE: on a tiler, no write of the
 // whole target to memory). Learnt from the frames before: each pass is known by its place in the frame and the image in each slot; any later use of what it drew
 // (sampled, copied, loaded by a later pass, shown) marks it needed for good. A place seen 3 frames with the same image and set of targets, drawn in one of the last 2 frames (DM_NR_ST_GAP) and never needed is left out. DM_NR_NOSTORESKIP=1: never
+// 12-31: only for images nothing has ever read back. The place alone was a guess: when the camera or the weather changed a frame's passes, the scene's depth or the half-size fog
+//   was read at a place where it never had been, and held what an older frame stored: dark copies of the player from frames before, trees fogged as if far away, 8x8 blocks
+//   along cloud edges. An image read once is now stored after every pass that draws into it (a pass that draws nothing into it still stores nothing: store NONE, gr_vk.c).
+//   DM_NR_ST_PLACE=1: by the place alone, as before
+static int st_place(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_ST_PLACE"); v = e && !strcmp(e, "1"); } return v; }
 static int storeskip_on(void) { static int v = -1; if (v < 0) { const char *x = getenv("DM_NR_NOSTORESKIP"); v = !(x && strcmp(x, "0")); } return v; }
 void nr_img_read(nr_img *x) {
-    if (!x || !x->wr_p) return; int p = x->wr_p - 1, s = x->wr_s; st_ent *t = s < ST_S ? st_find(x, s, x->wr_k, 0, x->wr_sig) : NULL;
+    if (!x || !x->wr_p) return; x->st_read = 1; int p = x->wr_p - 1, s = x->wr_s; st_ent *t = s < ST_S ? st_find(x, s, x->wr_k, 0, x->wr_sig) : NULL;
     if (t && !t->need) { t->need = 1; if (x->wr_skipped) { g_st_late++; NRED_ONCE(132, "a store left out was needed after all (pass %d slot %d, the image's pass %d this frame): kept from now on", p, s, x->wr_k);
         if (g_st_late <= 32) NLOG("store needed after all #%llu: pass %d slot %d (image pass %d), %ux%u x%u fmt %d, mem %p, frame %llu", (unsigned long long)g_st_late, p, s, x->wr_k, x->w, x->h, x->layers, (int)x->fmt, (const void *)x->mem, (unsigned long long)g_st_fr); } }   // (the RED is said once: the first 32 say which images were read after a store was left out)
     x->wr_skipped = 0;
@@ -239,6 +252,7 @@ void nr_exec_frame_end(void) {
     g_st_fr++;   // (stores left out: each image's passes counted from 0 again)
     { static uint64_t fr; if (narrow_on() && ++fr % 1800 == 0) NLOG("barriers: %llu narrow, %llu passes begun again for a vertex-side read", (unsigned long long)g_nnarrow, (unsigned long long)g_nbreak); }
     { uint64_t a = nr_pso_absent(); if (a != g_st_abs0) { g_st_calm = 0; g_st_held++; } else if (g_st_calm < 1000) g_st_calm++; g_st_abs0 = a; }
+    st_quiet_frame();
     static uint64_t frames; if (++frames % 1800 == 0 && storeskip_on()) NLOG("stores left out: %llu, needed after all: %llu (%d passes a frame; %llu frames held for pipelines being made; places learnt again: %llu for a new image, %llu for another set of targets, %llu back after a gap)", (unsigned long long)g_st_skipped, (unsigned long long)g_st_late, g_pidx, (unsigned long long)g_st_held, (unsigned long long)g_st_newimg, (unsigned long long)g_st_newsig, (unsigned long long)g_st_regap);
     { static int every = -1; if (every < 0) { const char *x = getenv("DM_NR_STLOG"); every = x ? 1 : 0; }   // (DM_NR_STLOG=1: the counts every frame)
       if (every) NLOG("stores left out so far: %llu, needed after all: %llu (%d passes this frame)", (unsigned long long)g_st_skipped, (unsigned long long)g_st_late, g_pidx); }
@@ -259,7 +273,7 @@ void nr_st_wrote(int pidx, int slot, nr_img *x, uint32_t fmt, int skipped, uint3
     x->wr_sig = sig; st_count(x, slot, x->wr_k, fmt, sig);
 }
 static int st_left_out(nr_img *x, int slot, int pidx, uint32_t fmt, uint32_t sig) {
-    int k = st_k(x, pidx); const st_ent *t = st_find(x, slot, k, 0, sig); uint32_t gap = st_gap();
+    int k = st_k(x, pidx); if (x->st_read && !st_place()) return 0; const st_ent *t = st_find(x, slot, k, 0, sig); uint32_t gap = st_gap();
     return t && t->fmt == fmt && t->seen >= 3 && !t->need && !st_warm() && (!gap || (uint32_t)g_st_fr - t->last <= gap);   // (gap: drawn in one of the last frames)
 }
 static int st_skip(int slot, const nr_img *x, uint32_t fmt) {
@@ -685,6 +699,7 @@ static int res_tid(int st, const spv_res *r, const nr_how *h) {
 }
 // ---------- Resolution scale: the support buffer's render scales for a draw or dispatch (Ryujinx SupportBuffer: RenderScale[0] the render target's, then
 // fragment (or compute) textures and images at 1 + their descriptor index, vertex ones after the fragment stage's count, frag_scale_count at byte 176) ----------
+int nr_pixel_exact(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_PIXEL_EXACT"); v = !(e && !strcmp(e, "0")); NLOG("resolution scale: full-screen steps read %s", v ? "exactly the pixel they draw (DM_NR_PIXEL_EXACT=0: as before)" : "the pixel or its neighbour (DM_NR_PIXEL_EXACT=0)"); } return v; }
 static void sup_prepare(nr_prog *pr, int compute) {
     g_sup_b = VK_NULL_HANDLE; if (!nr_res_on()) return;
     float rs[73]; for (int i = 0; i < 73; i++) rs[i] = 1.0f; int any = 0;
@@ -693,7 +708,8 @@ static void sup_prepare(nr_prog *pr, int compute) {
     for (int st = compute ? 5 : 0; st < (compute ? 6 : 2); st++) { nr_shader *sh = pr->sh[st]; if (!sh) continue; int base = st == 0 ? nfrag : 0;
         for (int i = 0; i < sh->nres; i++) { int k = sh->sidx[i]; if (k < 0 || 1 + base + k >= 73) continue;
             int tid = res_tid(st, &sh->res[i], &sh->how[i]); nr_img *x = tid ? nr_tex_img(tid) : NULL;
-            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1; } } }
+            if (x && x->scaled && !(g_nr_sgsr_bind && x->sgsr_ok && x->twin_img && sh->res[i].kind != SPV_RES_IMG)) { rs[1 + base + k] = nr_img_sx(x); any = 1;
+                if (st == 1 && P.scaled && x->w == P.w && x->h == P.h && sh->res[i].kind != SPV_RES_IMG && nr_pixel_exact()) { rs[0] = nr_px_scale(P.scx); rs[1 + base + k] = -rs[0]; } } } }   // (nr.h)
     if (!any) return;
     static struct { uint64_t h; uint32_t gen; VkBuffer b; VkDeviceSize o; } c[64];
     uint64_t h = mix64(0, (uint64_t)nfrag); for (int i = 0; i < 73; i++) { uint32_t u; memcpy(&u, &rs[i], 4); if (u != 0x3f800000u) h = mix64(h, (uint64_t)u << 8 | (uint64_t)i); }
@@ -1149,6 +1165,22 @@ static NVNcopyRegion rs_region(NVNcopyRegion r, const nr_img *x) {   // a copy r
     float fx = nr_img_sx(x), fy = nr_img_sy(x); int x0 = rs_round(r.xoffset, fx), x1 = rs_round(r.xoffset + r.width, fx), y0 = rs_round(r.yoffset, fy), y1 = rs_round(r.yoffset + r.height, fy);
     r.xoffset = x0; r.yoffset = y0; r.width = x1 - x0 > 0 ? x1 - x0 : 1; r.height = y1 - y0 > 0 ? y1 - y0 : 1; return r;
 }
+// A linear texture is plain rows in the game's memory, which its CPU reads: what a copy puts there goes into that memory too, as in the older engine (nvn_vk.c). Scarlet / Violet
+//   take the player's ID photo so: the screen copied into a linear texture, read and compressed on the CPU, uploaded again for the enrollment form. With the copy left
+//   in the GPU's image the CPU read zeros: a black photo (12-29). DM_VK_NO_LINEAR_WB=1: the image only. Not on Mesa Turnip, which lost the device writing straight
+//   into the pool there (the older engine goes through a staging buffer, Q_LINEAR_WB_STAGED): DM_VK_LINEAR_WB_STAGED=0 writes there too
+static void linear_wb(const p_copy_t2t *c, const nr_img *d, uint32_t dl, uint32_t dy) {
+    static int off = -1; if (off < 0) { const char *e = getenv("DM_VK_LINEAR_WB_STAGED"); off = getenv("DM_VK_NO_LINEAR_WB") != NULL || (nr_driver_id() == 18 && !(e && !strcmp(e, "0"))); }
+    const tex_t *t = c->dst; if (off || !t || !t->mem || !(t->d.flags & NVN_TEXTURE_FLAGS_LINEAR) || d->is3d || d->samples > 1 || d->scaled || dl || dy) return;
+    int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh); if (!bpb || bw != 1 || bh != 1 || c->dr.width <= 0 || c->dr.height <= 0) return;
+    size_t stride = t->d.stride ? t->d.stride : (size_t)t->d.width * (size_t)bpb;
+    p_copy_b2t wb; memset(&wb, 0, sizeof wb);
+    wb.src = (uint64_t)(uintptr_t)(t->mem + (size_t)c->dr.yoffset * stride + (size_t)c->dr.xoffset * (size_t)bpb); wb.tex = c->dst; wb.view = c->dv; wb.has_view = c->has_dv; wb.r = c->dr; wb.r.depth = 1;
+    int64_t ks = S.copy_stride, ki = S.copy_img_stride; S.copy_stride = (__typeof__(S.copy_stride))stride; S.copy_img_stride = 0;
+    copy_b2t(&wb, 1);
+    S.copy_stride = (__typeof__(S.copy_stride))ks; S.copy_img_stride = (__typeof__(S.copy_img_stride))ki;
+    static int said; if (!said++) NLOG("linear texture %ux%u (format %#x, stride %zu) written by a texture copy: also written to its memory, which the CPU reads", (unsigned)t->d.width, (unsigned)t->d.height, t->d.format, stride);
+}
 static void copy_t2t(const p_copy_t2t *c0) {
     nr_img *s = nr_img_for(c0->src), *d = nr_img_for(c0->dst); if (s && s->drop) nr_img_undrop(s); if (d && d->drop) nr_img_undrop(d); if (!s || !d || !s->img || !d->img) return;
     p_copy_t2t cc_ = *c0; const p_copy_t2t *c = &cc_; cc_.sr = rs_region(c0->sr, s); cc_.dr = rs_region(c0->dr, d);
@@ -1191,6 +1223,7 @@ static void copy_t2t(const p_copy_t2t *c0) {
         else nrv.vkCmdBlitImage(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     bar_full(cb);
+    linear_wb(c0, d, dl, dy);
 }
 static void clear_tex(const p_clear_tex *c) {
     nr_img *x = nr_img_for(c->tex);
