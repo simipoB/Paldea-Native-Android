@@ -176,7 +176,7 @@ Most of the app is shared with Galar Native: the engine, the renderer, the setti
 - **Trinity engine data.** Almost everything is in `arc/data.trpfs`, and every file is Oodle-compressed. Oodle's decoder isn't open source, so setup decodes with the game's own decoder (the engine running the game's `OodleLZ_Decompress`), and only the files that hold shaders are taken out. Violet has 35,937 shaders.
 - **Memory.** The game reserves 12 GB of address space for its allocator, and the SDK takes 1 GB more for its own bookkeeping. That's more than a phone app can map, so both are cut down (to 4 GB and 62 MB), the same way as for Pokémon Legends: Z-A, which uses the same engine.
 - **One engine build and one shader chain** serve both Scarlet and Violet, as with Sword and Shield.
-- **Textures on Mali, Xclipse and PowerVR:** the game's BC textures are converted to ETC2 / EAC / ASTC once during setup and kept on disk, at the size they have on the Switch.
+- **Textures on Mali and Xclipse:** the game's BC textures are converted to ETC2 / EAC / ASTC once during setup and kept on disk, at the size they have on the Switch. PowerVR and the Mali-G615 on Arm's driver before r49 read them decoded instead, so setup converts nothing there. On PowerVR you can try the converted ones: ☰ → Performance → **Texture format** → **Compact**.
 
 ## License
 

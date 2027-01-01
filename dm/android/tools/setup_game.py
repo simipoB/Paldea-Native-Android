@@ -715,15 +715,24 @@ TEX_PREFILL_VERSION = '4'   # (2: Scarlet / Violet without the top levels of 102
 def tex_prefill(a, log=None, announce=None):
     """The game's BC textures converted once for a GPU without BC (Mali, Xclipse) into <out>/texcache/prefill.pak (gfx/tex/tex_prefill.c), which the engine's texture
     cache reads first (tex_cache.c): without it each texture is converted as the game first loads it, which stopped the picture for seconds on a Mali-G57. The tool
-    asks the phone's Vulkan driver first and does nothing where it has BC. The whole set where storage allows (Sword / Shield: 5.6 GB), else without the top level
+    asks the phone's Vulkan driver first and does nothing where it has BC, or where the engine decodes them (PowerVR, the Mali-G615 on an older driver: the engine's
+    own rule, vk_quirks.h). The player's Texture format (DM_VK_BC_TRANSCODE) counts as it does in the game: on converts there too, off nowhere.
+    The whole set where storage allows (Sword / Shield: 5.6 GB), else without the top level
     of textures 1024 or more on a side (4.0 GB; the mid and low tiers never load it), at most what leaves 3 GB free. <out>/texcache/prefill.done: tried (its result)"""
     own = log is None
     if own: os.makedirs(a.work, exist_ok=True); log = open(os.path.join(a.work, 'setup.log'), 'a', buffering=1)
     tool = os.path.join(a.bin, 'tex_prefill'); cache = os.path.join(a.out, 'texcache'); os.makedirs(cache, exist_ok=True)
     done = lambda what: open(os.path.join(cache, 'prefill.done'), 'w').write(f'{TEX_PREFILL_VERSION} {what}\n')
     if not os.path.isfile(tool): log.write('textures: no tex_prefill in this app build\n'); done('notool'); return   # (a marker each way: SetupActivity runs this step until there is one)
-    pak = os.path.join(cache, 'prefill.pak')
-    try: os.remove(pak)   # (an older pack: its room counts as free)
+    pak = os.path.join(cache, 'prefill.pak'); env = dict(os.environ, PYTHONUNBUFFERED='1')
+    try:   # (the game's env.txt as the game will take it: the player's Texture format, and the engine's test switches, DM_VK_NO_BC=1 / DM_NR_NO_BC: converted as for a GPU without BC on any GPU)
+        for l in open(os.path.join(a.out, 'env.txt')):
+            k, _, v = l.strip().partition('=')
+            if k in ('DM_VK_BC_TRANSCODE', 'DM_VK_NO_BC', 'DM_NR_NO_BC') and v: env[k] = v
+    except OSError: pass
+    if env.get('DM_VK_BC_TRANSCODE') == 'off':   # (the player's Full decode: nothing would be read now; a pack from before stays for when it is switched back, and no marker: that start asks again)
+        log.write('textures: not converted, Full decode is chosen (DM_VK_BC_TRANSCODE=off)\n'); return
+    try: os.remove(pak)   # (an older pack: its room counts as free, and where it is not read now it does not stay)
     except FileNotFoundError: pass
     free = shutil.disk_usage(cache).free >> 20
     if free < 4096: log.write(f'textures: {free} MB free, not enough to keep them converted\n'); done('space'); return
@@ -748,18 +757,13 @@ def tex_prefill(a, log=None, announce=None):
     if announce: announce()
     elif own: print('STEP 1/1 converting the textures for this phone', flush=True)
     log.write('$ ' + ' '.join(cmd) + '\n')
-    env = dict(os.environ, PYTHONUNBUFFERED='1')
-    try:   # (the engine's test switches in the game's env.txt, DM_VK_NO_BC=1 / DM_NR_NO_BC: the textures converted as for a GPU without BC on any GPU, as the game will take them)
-        for l in open(os.path.join(a.out, 'env.txt')):
-            k, _, v = l.strip().partition('=')
-            if k in ('DM_VK_NO_BC', 'DM_NR_NO_BC') and v: env[k] = v
-    except OSError: pass
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     for line in p.stdout:
         if line.startswith('PROGRESS '): print(line.strip(), flush=True)
         else: log.write('textures: ' + line)
     rc = p.wait()
     if rc == 4: done('bc')   # (this GPU samples BC itself)
+    elif rc == 6: done('decode')   # (the engine decodes them on this GPU: SetupActivity asks again only when that changes, TexPrefill.java)
     elif rc: log.write(f'textures: tex_prefill failed ({rc})\n'); done(f'failed {rc}')
     else: done('ok')
     if own: print('DONE', flush=True)

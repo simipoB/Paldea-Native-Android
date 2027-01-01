@@ -37,7 +37,7 @@ static uintptr_t g_fz_a; static size_t g_fz_n;   // (no tracked pages here: the 
 void nvn_dirty_freeze(const void *addr, size_t len, int wp) { (void)wp; size_t pg = (size_t)getpagesize(); g_fz_a = (uintptr_t)addr & ~(pg - 1); g_fz_n = (((uintptr_t)addr + len + pg - 1) & ~(pg - 1)) - g_fz_a; }
 void nvn_dirty_thaw(void) { if (g_fz_n) mprotect((void *)g_fz_a, g_fz_n, PROT_READ | PROT_WRITE); g_fz_n = 0; }
 void nvn_dirty_release(const void *addr, size_t len) { (void)addr; (void)len; }
-uint64_t nvn_dirty_now(void) { return 1; }
+uint64_t nvn_dirty_now(void) { return 1; } int nvn_dirty_since(const void *addr, size_t len, uint64_t stamp) { (void)addr; (void)len; (void)stamp; return 1; }   // (no tracking here: always taken as written)
 const void *nvn_dirty_span(const void *addr, size_t len) { (void)addr; (void)len; return NULL; }
 int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_t stamp) { (void)span; (void)addr; (void)len; (void)stamp; return 1; }
 void nvn_dirty_runs(const void *addr, size_t len, uint64_t stamp, void (*cb)(uintptr_t a, size_t n, void *u), void *u) { (void)stamp; cb((uintptr_t)addr, len, u); }

@@ -45,7 +45,7 @@ Debug switches go in the game's `env.txt` (`Android/data/<package>/files/[<title
   - Upscaling: sharpen, SGSR or FSR 1.
   - Edge smoothing.
   - **Steady picture** holds steady spots that flicker every frame. Code: `overlay/steady.frag`, `nr_scale.c` and `nvn_vk.c`.
-- **Mali, Xclipse and PowerVR:** these GPUs have no BC texture support, so setup converts the textures once (texture prefill). Four causes of black screens on Arm's own driver were fixed.
+- **Mali, Xclipse and PowerVR:** these GPUs have no BC texture support. For Mali and Xclipse, setup converts the textures once (texture prefill). On PowerVR, and on a Mali-G615 with Arm's driver before r49, the engine decodes them, so setup leaves that out: both ask one rule (`gpu_bc_decoded` in `dm/gfx/nvn/vk_quirks.h`). Four causes of black screens on Arm's own driver were fixed.
 - **Local play:**
   - Same Wi-Fi, a VPN (the friend's address in the menu), or an online room (`dm/server/room_server.py`).
   - The Wi-Fi / VPN path speaks ZA Recomp's local-wireless protocol (`dm/host/hle_zald.c`), so Lumiose Native plays with ZA Recomp PCs.

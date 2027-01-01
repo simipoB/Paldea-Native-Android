@@ -62,6 +62,7 @@ Adreno is the best-supported GPU.
 | --- | --- |
 | The game closes at start on an older Snapdragon | Try the **Turnip** driver (☰ → System → Graphics driver). |
 | Slow on Snapdragon 7 / 6 series and older Adreno | Use Graphics **Low**, Mode **Performance** and Frame rate **30**. |
+| Stutter while walking around on an older Snapdragon (695, 865, 870, 888) | Some of their drivers can't read the game's textures directly, so they are converted while you play. A new setup converts them once and keeps them. For a game that is already set up, choose ☰ → Performance → **Texture format** → **Compact**: the next start converts them, which takes a few minutes and up to 8 GB (12 GB where 32 GB or more are free). |
 
 ### Mali (MediaTek Dimensity / Helio, Google Tensor G1–G4, older Exynos)
 
@@ -70,7 +71,7 @@ Arm's own Mali driver causes most Mali problems. The **PanVK** driver is the usu
 | Problem | What to try |
 | --- | --- |
 | Missing or broken objects | Try **PanVK** (☰ → System → Graphics driver). Newer Malis (G610 and later, Immortalis) work best with **faux123's PanVK**; older ones with **FristOneRR's PanVK**. |
-| Stutter while walking around | Since 1.1.12, setup converts the game's textures once for GPUs without BC support (Mali, Xclipse, PowerVR) and keeps them, so little is left to convert while you play. Setup takes longer and needs more space: up to 8 GB (12 GB where 32 GB or more are free). With less than 4 GB free it skips this step, and textures are converted as the game first loads them. A game set up with an older version gets the step at its next start. Textures **Half** helps further. |
+| Stutter while walking around | Since 1.1.12, setup converts the game's textures once for GPUs without BC support (Mali, Xclipse) and keeps them, so little is left to convert while you play. Setup takes longer and needs more space: up to 8 GB (12 GB where 32 GB or more are free). With less than 4 GB free it skips this step, and textures are converted as the game first loads them. A game set up with an older version gets the step at its next start. A Mali-G615 on a driver before r49 reads the textures another way, so nothing is converted there. Textures **Half** helps further. |
 | The game closes at the same spot every start | Since 1.1.8 the app skips the shader the driver crashes on. Update the app if you are on an older version. |
 
 ### Xclipse (Samsung Exynos)
@@ -86,6 +87,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 | Problem | What to try |
 | --- | --- |
 | The game closes or draws wrongly | Use the **phone's own driver**, not Turnip or PanVK. PowerVR is untested. |
+| The game runs short of memory | Try ☰ → Performance → **Texture format** → **Compact**: the textures take less memory. The next start converts them, which takes a few minutes and several GB. This is a trial on PowerVR: if colours look wrong, go back to **Auto**. |
 
 ## By symptom (any phone)
 
@@ -118,7 +120,7 @@ Use the phone's own driver: Turnip and PanVK don't run on Xclipse.
 
 ## The older engine
 
-If the picture is wrong or the game crashes with the new renderer and nothing above helps, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. **Auto** goes back. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonviolet/files` (for Scarlet, in its `0100A3D008C5C000` folder there) and restart the game; remove the line to go back. Pokémon Scarlet, Switch 2 Edition has no older engine. The app also switches by itself on phones where the new renderer can't run.
+If the picture is wrong or the game crashes with the new renderer and nothing above helps, the older engine is still included: ☰ → Performance → **Graphics engine** → **Older**, then restart the game. **Auto** goes back. If the game doesn't get far enough to open ☰, add the line `DM_RENDERER=old` to `env.txt` in `Android/data/com.nxnative.pokemonviolet/files` (for Scarlet, in its `0100A3D008C5C000` folder there) and restart the game; remove the line to go back. Pokémon Scarlet, Switch 2 Edition has no older engine. The app also switches by itself on phones where the new renderer can't run, and on Mali, PowerVR and Xclipse after two starts in which the GPU stopped responding or its driver crashed on a shader. The next app update tries the new renderer again.
 
 ## If nothing helps
 

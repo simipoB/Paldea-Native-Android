@@ -317,13 +317,14 @@ static void init_dev(void) {
     NLOG("device %s (Vulkan %u.%u.%u, driver %#x): pools %s, GL depth %s, 8-bit indices %s, BC %s",
          N.props.deviceName, VK_VERSION_MAJOR(N.props.apiVersion), VK_VERSION_MINOR(N.props.apiVersion), VK_VERSION_PATCH(N.props.apiVersion), N.props.driverVersion,
          N.host_import ? "imported where the game put them" : nr_pool_fd_route() == 1 ? "the driver's memory mapped over them" : nr_pool_fd_route() == 2 ? "dma-bufs from Android's heap mapped over them" : "[RED] no route: nothing drawn",
-         N.clip_control ? "by depth clip control" : "[RED] not supported", N.u8_index ? "native" : "widened", N.has_bc ? "native" : f2.features.textureCompressionETC2 && !(getenv("DM_VK_BC_TRANSCODE") && !strcmp(getenv("DM_VK_BC_TRANSCODE"), "off")) ? (f2.features.textureCompressionASTC_LDR ? "transcoded to ETC2 / ASTC on upload" : "transcoded to ETC2 on upload") : "decoded on upload");
+         N.clip_control ? "by depth clip control" : "[RED] not supported", N.u8_index ? "native" : "widened", N.has_bc ? "native" : f2.features.textureCompressionETC2 && !nr_bc_decoded() ? (f2.features.textureCompressionASTC_LDR ? "transcoded to ETC2 / ASTC on upload" : "transcoded to ETC2 on upload") : "decoded on upload");
     {   // the format table (dm/gfx/tex/nvn_fmt_vk.c) told what this device has: 24-bit depth where it renders to it, BC textures
         VkFormatProperties a, b; nrv.vkGetPhysicalDeviceFormatProperties(N.pd, VK_FORMAT_X8_D24_UNORM_PACK32, &a); nrv.vkGetPhysicalDeviceFormatProperties(N.pd, VK_FORMAT_D24_UNORM_S8_UINT, &b);
         nvn_fmt_vk_depth24(!!(a.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT), !!(b.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT));
         nvn_fmt_vk_bc(N.has_bc);
         // no BC (Mali, Xclipse, PowerVR): BC textures transcoded to ETC2 / EAC (ASTC where it has it) on upload, else decoded (nr_tex.c img_upload); DM_VK_BC_TRANSCODE=off: decoded
-        { const char *tc = getenv("DM_VK_BC_TRANSCODE"); nvn_fmt_vk_etc(!N.has_bc && f2.features.textureCompressionETC2 && !(tc && !strcmp(tc, "off")), f2.features.textureCompressionASTC_LDR); }
+        nvn_fmt_vk_etc(!N.has_bc && f2.features.textureCompressionETC2 && !nr_bc_decoded(), f2.features.textureCompressionASTC_LDR);
+        nr_bc_tell(N.has_bc, f2.features.textureCompressionETC2);
         // the fast encoders on the CPU in place of the GPU converter for transcodes (12-14, DM_TEX_FAST=0: as before). The GPU converter's ETC2 / EAC search ran at
         //   about 3 MB/s on a Mali-G57 and held the one queue while it did: an area's 1.8-13 MB of new textures froze the picture for 2.3-5.8 s (a player's Scarlet,
         //   paldea-33 l1.txt: GPU sync waits of 2304-5815 ms). The fast ones (etc_encode.c bc_transcode_fast) run 4-8 times the full search's speed on a CPU core,

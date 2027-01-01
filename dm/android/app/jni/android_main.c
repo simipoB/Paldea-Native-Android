@@ -571,7 +571,7 @@ static int g_started;
 //   · crashed with mods on: the mods are switched off (each folder renamed with a leading "-", loose .pchtxt files to .pchtxt.off), and the player is told
 // A run Android ends (swiped away, low memory) writes no "crashed": nothing is changed then
 static char g_boot_path[1100]; static int g_boot_fd = -1;
-#include "nr_fallback.h"   // the older engine after the native renderer lost the GPU on Arm's Mali driver (#146; tests/t_nr_fallback.c)
+#include "nr_fallback.h"   // the older engine after the native renderer lost the GPU on a Mali, PowerVR or Xclipse driver (#146; tests/t_nr_fallback.c)
 static _Atomic int g_dev_noted;   // "device" written to boot_state (nvn_vk.c right after the device is made, else boot_guard_main within a second)
 static int g_safe_advanced;       // this start is one safe_start level up (no driver dialog then: the safer settings are tried first)
 void dm_boot_device_up(void) { if (!atomic_exchange(&g_dev_noted, 1) && g_boot_fd >= 0) { static const char m[] = "device\n"; (void)!write(g_boot_fd, m, sizeof m - 1); } }
@@ -582,7 +582,8 @@ void dm_crash_log_copy(void) {   // from the crash handler: open / read / write 
     if (in >= 0 && out >= 0) while ((n = read(in, b, sizeof b)) > 0) if (write(out, b, (size_t)n) != n) break;
     if (in >= 0) close(in); if (out >= 0) close(out);
 }
-void dm_crash_note(int in_game) { if (g_boot_fd >= 0) { static const char m[] = "crashed\n", g[] = "crashed in the game's code\n"; if (in_game) (void)!write(g_boot_fd, g, sizeof g - 1); else (void)!write(g_boot_fd, m, sizeof m - 1); } }
+void dm_crash_note(int in_game) { nr_fallback_heap_crash();
+    if (g_boot_fd >= 0) { static const char m[] = "crashed\n", g[] = "crashed in the game's code\n"; if (in_game) (void)!write(g_boot_fd, g, sizeof g - 1); else (void)!write(g_boot_fd, m, sizeof m - 1); } }
 const char *nvn_vk_gpu_name(void) __attribute__((weak));
 static void notice(const char *kind, const char *text) {
     char p[1200]; snprintf(p, sizeof p, "%s/notice.txt", g_files); FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%s\t%s\n", kind, text); fclose(f); }
@@ -611,12 +612,21 @@ void dm_driver_note(const char *text) {
 void dm_nr_lost_note(void) {
     extern float nr_res_scale(void) __attribute__((weak));
     if (nr_fallback_scale_lost(g_files, nr_res_scale ? nr_res_scale() : 0)) { notice("renderer", "The graphics chip stopped while the 3D was drawn at a low resolution, so from now on the game keeps it at 70 % or more on this phone."); return; }
-    if (nr_fallback_lost(g_files)) notice("renderer", "The new renderer lost the GPU twice on this phone's own Mali driver, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back."); }
+    if (nr_fallback_lost(g_files)) { char say[600]; nr_fallback_told(g_files, 0, say, sizeof say); notice("renderer", say); } }
 // the native renderer could not back the game's memory pools on this driver (nr_core.c nr_pool_add): the next start uses the older engine (nr_fallback.h)
 // the native renderer could not make its device on this driver (nr_core.c init_once): the same marker as the no-pool case, so the next start uses the older engine
 //   for this driver and app version; restarted into it at once, once (a player's DM_RENDERER=native keeps the native renderer, and the marker is not written twice)
 void dm_nr_nodev_note(void) { if (nr_fallback_nopool(g_files)) { fprintf(stderr, "boot: the native renderer could not start on this GPU driver: the older engine from now on\n"); pthread_t rt; if (!pthread_create(&rt, NULL, restart_main, NULL)) pthread_detach(rt); notice("renderer", "The new renderer couldn't start on this phone's GPU driver, so the game restarted into the older engine. An update or another driver tries the new renderer again."); } }
+void dm_nr_heap_note(void) { nr_fallback_heap_on(g_files); }   // (nr_pool_fd.c: the pools from the dma-buf heap as the second choice, about to be tried)
 void dm_nr_nopool_note(void) { if (nr_fallback_nopool(g_files)) { pthread_t rt; if (!pthread_create(&rt, NULL, restart_main, NULL)) pthread_detach(rt); notice("renderer", "The new renderer can't share the game's memory with this phone's GPU driver, so the older engine is used from the next start. Please close the game and open it again. An update or a driver package tries the new renderer again."); } }
+// How this GPU reads the game's BC textures, by the engine's own rule (vk_quirks.h gpu_bc_word; either renderer says it once its device is made): kept in gpu_textures.txt,
+//   "<native / compact / decode> <stock / package>", so the app knows whether a pack of converted textures is ever read on this phone (TexPrefill.java). Written anew at
+//   every start: a driver update or another package is followed. The player's own Texture format is not in it (the app reads that itself)
+void dm_tex_note(const char *how) {
+    const char *drv = getenv("DM_VK_DRIVER"), *by = drv && *drv ? "package" : "stock";
+    char p[1200]; snprintf(p, sizeof p, "%s/gpu_textures.txt", g_files); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%s %s\n", how, by); fclose(f); }
+    fprintf(stderr, "boot: BC textures on this GPU (%s driver): %s\n", by, !strcmp(how, "native") ? "its own" : !strcmp(how, "compact") ? "converted once and kept" : "decoded, no converted ones read");
+}
 static int mods_off(const char *mods) {   // every mod switched off; returns how many
     struct dirent **ents = NULL; int n = scandir(mods, &ents, NULL, alphasort), off = 0; if (n < 0) return 0;
     for (int i = 0; i < n; i++) { const char *nm = ents[i]->d_name; char a[1200], b[1200]; struct stat st; size_t l = strlen(nm);
@@ -1968,7 +1978,8 @@ static void host_start(void) {
     //   (nr_fallback, safe_start, the driver check's settings, the phone profile)
     { char why[600]; int fb = drv_fallback(g_files, why, sizeof why);
       if (fb == 2) dm_driver_note(why); else if (fb == 1) snprintf(g_drv_note, sizeof g_drv_note, "the driver package failed at an earlier start (%s): the system driver is used", why); }
-    if (nr_fallback_compiler(g_files)) notice("renderer", "The new renderer crashed this phone's own Mali driver at two starts, so the older engine is used from now on. An update, a driver package or DM_RENDERER=native in env.txt brings the new renderer back.");
+    if (nr_fallback_heap(g_files)) { char say[600]; nr_fallback_told(g_files, 2, say, sizeof say); notice("renderer", say); }
+    if (nr_fallback_compiler(g_files)) { char say[600]; nr_fallback_told(g_files, 1, say, sizeof say); notice("renderer", say); }
     nr_fallback_scale(g_files);
     nr_fallback(g_files);   // (after env.txt: a player's DM_RENDERER wins; before the native renderer becomes the default below)
     // The native renderer is the default (the owner's call, 2026-12-08): the game renderer (dm/gfx/gr, the game's own drawing functions recorded as Vulkan, no NVN)

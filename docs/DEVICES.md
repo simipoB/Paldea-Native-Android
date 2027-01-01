@@ -4,7 +4,7 @@ Which phones and tablets run Paldea Native (Pokémon Scarlet and Violet). Only o
 
 What matters most is the **graphics chip (GPU)**, more than the phone's brand. To find yours, look up your phone's processor: Snapdragon chips have an **Adreno** GPU, Samsung Exynos chips an **Xclipse** (or Mali on older ones), MediaTek Dimensity and Helio chips a **Mali** (some cheaper ones a PowerVR), Google Tensor G1–G4 a **Mali**, Tensor G5 a **PowerVR**.
 
-**What every device needs:** Android 12 or newer, a 64-bit phone, Vulkan 1.0 or later, about 11 GB of free space for each game, and your own game dump and keys. 8 GB of RAM or more; 12 GB is recommended. On Mali, Xclipse and PowerVR, setup also keeps the game's textures converted for your GPU, which takes more space (see the [troubleshooting guide](TROUBLESHOOTING.md)).
+**What every device needs:** Android 12 or newer, a 64-bit phone, Vulkan 1.0 or later, about 11 GB of free space for each game, and your own game dump and keys. 8 GB of RAM or more; 12 GB is recommended. On Mali and Xclipse, and on older Snapdragons whose driver can't read the game's textures directly, setup also keeps the game's textures converted for your GPU, which takes more space (see the [troubleshooting guide](TROUBLESHOOTING.md)).
 
 ## Tested
 

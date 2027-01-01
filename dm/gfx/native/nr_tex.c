@@ -515,8 +515,11 @@ static tex_t g_preq[PRE_N]; static unsigned g_pre_head, g_pre_tail; static pthre
 static uint64_t g_pre_unused, g_pre_done, g_pre_skip, g_pre_gone, g_pre_full, g_pre_qfull, g_pre_bytes_all, g_pre_ns;   // (__atomic_* builtins)
 static tex_t g_test[4096]; static int g_ntest;
 static int g_pre_test;   // (DM_NR_PREUPLOAD_TEST=1, golden_play: texture memory there is the recording's, outside every pool)
-static int pre_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_PREUPLOAD"); v = !(e && !strcmp(e, "0"));
-    NLOG("packaged textures: %s", v ? "uploaded ahead by a worker as the game makes them" : "uploaded at their first draw (DM_NR_PREUPLOAD=0)"); } return v; }
+// A PowerVR whose pools come from the dma-buf heap (nr_pool_fd.c: MediaTek's BXM-8-256, 12-31): off unless DM_NR_PREUPLOAD=1, as the older engine leaves its worker off on that maker's
+//   GPUs (nvn_vk.c pre_on: Galar #462 / #472, that driver crashed within 30 s of each start with it). The PowerVRs on the export route (Tensor G5 / G6) keep it, as they played.
+//   (Asked at the first texture: each of the games makes its first pool before that, and the route is settled by then)
+static int pre_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_PREUPLOAD"); int pvr = N.props.vendorID == 0x1010 && nr_pool_fd_route() == 2; v = e && *e ? strcmp(e, "0") != 0 : !pvr;
+    NLOG("packaged textures: %s", v ? "uploaded ahead by a worker as the game makes them" : e && *e ? "uploaded at their first draw (DM_NR_PREUPLOAD=0)" : "uploaded at their first draw (a PowerVR with its pools from the dma-buf heap; DM_NR_PREUPLOAD=1: ahead by a worker)"); } return v; }
 static uint64_t pre_budget(void) {
     static uint64_t b; if (b) return b;
     const char *e = getenv("DM_NR_PREUPLOAD_MB"); long mb = e ? atol(e) : 0;

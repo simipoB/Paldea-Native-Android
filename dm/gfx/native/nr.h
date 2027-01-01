@@ -60,6 +60,8 @@ extern nr_vkfn nrv;
 // ---------- The older engine's driver rules (dm/gfx/nvn/vk_quirks.h, Q_*) for this device (nr_quirk.c) ----------
 void nr_quirk_init(void);            // nr_core.c, before vkCreateDevice: the GPU's description (gpu_id), logged
 void nr_quirk_g615(void);            // Q_G615_SAFE: DM_VK_UBO_SNAPSHOT / DM_VK_BC_TRANSCODE set as the older engine sets them (before the format table)
+int nr_bc_decoded(void);             // vk_quirks.h gpu_bc_decoded: BC textures decoded to RGBA, not converted, on a GPU without them (the setup asks the same: tex_prefill.c)
+void nr_bc_tell(int has_bc, int has_etc2);   // what this GPU's rule for BC textures is, told to the app (android_main.c dm_tex_note)
 void nr_quirk_report(void);          // the rest of the table on Arm's driver, for the log
 int nr_q(int q);                     // vk_quirks.h quirk_default for this GPU (0 before nr_quirk_init)
 int nr_qnote(int q, int value, int from_env);   // vk_quirks.h quirk_note: the "[quirk]" line, once per rule
