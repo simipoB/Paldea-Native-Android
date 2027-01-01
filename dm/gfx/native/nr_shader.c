@@ -939,6 +939,17 @@ static VkShaderModule frag_module_(nr_shader *fs, uint64_t written, const uint32
     if (!v) { v = calloc(1, sizeof *v); v->drop = drop; v->um = um; v->sm = sm; v->af = af; v->next = fs->fv; fs->fv = v; }
     v->m = m; v->base = !m; return m ? m : fs->mod;
 }
+// Alpha to coverage with one sample: the pixel is there or not (its alpha at least half), so the shader drops it itself, with the alpha test's own rewrite. Left to the driver, an
+//   Adreno 840 dropped the colour of such a pixel and kept its depth and stencil where the pass has no target at location 0 (Scarlet's roads and cliffs, which fade into the ground
+//   by it): the ground behind failed its depth test there, a black gap along every road (12-31, a frame capture at the gap). DM_NR_A2C_KILL=0: the driver's
+static int a2c_kill_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_A2C_KILL"); v = !(e && *e == '0');
+    NLOG("alpha to coverage: %s", v ? "with one sample the pixel shader drops the pixel itself, depth and all (DM_NR_A2C_KILL=0: the driver)" : "left to the driver (DM_NR_A2C_KILL=0)"); } return v; }
+static int a2c_kill(nr_shader *fs, uint32_t cfmt0) {   // (its code held) can its pixels be dropped by the alpha at location 0?
+    if (fs->out_cls[0] != 0 || !fs->code || (cfmt0 && nr_fmt_is_int((VkFormat)cfmt0))) return 0;   // (no output there, or no float one, or an integer target: no alpha to test)
+    int8_t ok = __atomic_load_n(&fs->a2k, __ATOMIC_ACQUIRE);
+    if (!ok) { size_t n; uint32_t *c = spv_alpha_test(fs->code, fs->nw, 7, &n); ok = c ? 1 : -1; free(c); __atomic_store_n(&fs->a2k, ok, __ATOMIC_RELEASE); if (ok < 0) NLOG("[RED] shader %s: alpha to coverage could not be written into it: left to the driver", fs->hex); }
+    return ok > 0;
+}
 // a vertex format of the same size and components in the numeric type an input wants (0 float, 1 unsigned, 2 signed); as it is when there is none
 static VkFormat vfmt_class(VkFormat f, int cls) {
     if (f >= VK_FORMAT_R32_UINT && f <= VK_FORMAT_R32G32B32A32_SFLOAT) { int fi = (int)(f - VK_FORMAT_R32_UINT), base = fi / 3 * 3, want = cls == 0 ? 2 : cls == 1 ? 0 : 1; return (VkFormat)(VK_FORMAT_R32_UINT + base + want); }
@@ -1027,8 +1038,9 @@ static VkPipeline pso_make_(const nr_pkey *k) {
     VkPipelineRasterizationStateCreateInfo rs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .depthClampEnable = k->clamp && N.depth_clamp, .rasterizerDiscardEnable = k->discard,
         .polygonMode = !N.nonsolid ? VK_POLYGON_MODE_FILL : k->poly == 1 ? VK_POLYGON_MODE_LINE : k->poly == 2 ? VK_POLYGON_MODE_POINT : VK_POLYGON_MODE_FILL,
         .cullMode = k->cull, .frontFace = (VkFrontFace)k->front, .depthBiasEnable = VK_TRUE, .lineWidth = 1 };
+    int a2k = k->a2c && fs && !k->discard && k->samples <= 1 && !(nr_alpha_test_on() && k->pad_[2] >= 1 && k->pad_[2] <= 7) && a2c_kill_on() && a2c_kill(fs, k->cfmt[0]);   // (a draw with an alpha test of its own too: the driver's)
     VkPipelineMultisampleStateCreateInfo ms = { .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = (VkSampleCountFlagBits)(k->samples ? k->samples : 1),
-        .alphaToCoverageEnable = k->a2c && fs && !k->discard && fs->out_cls[0] != 255 };   // (alpha to coverage needs an output at location 0 to take the alpha from, VUID 08891)
+        .alphaToCoverageEnable = k->a2c && !a2k && fs && !k->discard && fs->out_cls[0] != 255 };   // (alpha to coverage needs an output at location 0 to take the alpha from, VUID 08891)
     VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = k->dt, .depthWriteEnable = k->dw, .depthCompareOp = (VkCompareOp)k->dcmp, .stencilTestEnable = k->st,
         .front = { (VkStencilOp)k->sop[0][0], (VkStencilOp)k->sop[0][1], (VkStencilOp)k->sop[0][2], (VkCompareOp)k->sop[0][3], 0, 0, 0 },
         .back = { (VkStencilOp)k->sop[1][0], (VkStencilOp)k->sop[1][1], (VkStencilOp)k->sop[1][2], (VkCompareOp)k->sop[1][3], 0, 0, 0 } };
@@ -1050,7 +1062,7 @@ static VkPipeline pso_make_(const nr_pkey *k) {
                              VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE };
     VkPipelineDynamicStateCreateInfo dy = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 7, .pDynamicStates = dyn };
     VkPipelineShaderStageCreateInfo st[5]; uint32_t nst = 0; uint64_t written = vs->out_mask;
-    int af = nr_alpha_test_on() && k->pad_[2] >= 1 && k->pad_[2] <= 7 ? k->pad_[2] : 0; uint32_t aref = k->aref; VkSpecializationMapEntry ame = { NR_ALPHA_SPEC, 0, 4 }; VkSpecializationInfo asi = { 1, &ame, 4, &aref };   // (the alpha test's reference)
+    int af = nr_alpha_test_on() && k->pad_[2] >= 1 && k->pad_[2] <= 7 ? k->pad_[2] : 0; uint32_t aref = k->aref; if (a2k) { af = 7; aref = 0x3f000000u; } VkSpecializationMapEntry ame = { NR_ALPHA_SPEC, 0, 4 }; VkSpecializationInfo asi = { 1, &ame, 4, &aref };   // (the alpha test's reference)
     uint32_t lval = k->pad_[1] ? (uint32_t)k->pad_[1] - 1 : 0; VkSpecializationMapEntry lme = { NR_LAYER_SPEC, 0, 4 }; VkSpecializationInfo lsi = { 1, &lme, 4, &lval };   // (DM_GR_LAYERED)
     int lgrp = k->pad_[1] >= 0x80; int32_t lbv = (int32_t)(k->pad_[1] & 0x7f) * nr_layer_cap(); VkSpecializationMapEntry lbe = { SPV_LAYER_BIAS_SPEC_ID, 0, 4 }; VkSpecializationInfo lbsi = { 1, &lbe, 4, &lbv };   // (a layered pass's group: nr_layer_cap)
     for (int i = 2; i <= 4; i++) if (sh[i]) written = sh[i]->out_mask;   // (the last stage before the fragment one)

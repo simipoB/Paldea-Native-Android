@@ -319,6 +319,7 @@ typedef struct nr_shader {
     VkShaderModule ptsmod;                      // and as points (spv_tf_points_variant, nr_tfp.c), where vertex shaders cannot store
     int8_t sidx[64]; uint8_t nsidx;             // each texture / image binding's place among the support buffer's render scales (the translator's descriptor order: textures by
                                                 // binding, then images; -1 none, 100 past the table) and how many there are (nr_exec.c sup_prepare: resolution scale)
+    int8_t a2k;                                 // (fragment shaders: alpha to coverage as a dropped pixel, nr_shader.c a2c_kill: 0 not looked at, 1 can be, -1 not)
     int8_t cfill;                               // (vertex shaders, gr_vk.c DM_GR_VWAR_RANGE: 0 not looked at, 1 its storage only stores constants, never loads or atomics, -1 not)
     uint64_t fnv;                               // (fragment shaders: FNV-1a of the SPIR-V before DM_NR_FS_RELAXED, nr_mm.c's name for it when that is off; gr_vk.c DM_GR_HALF)
     // The code and modules above are there only while held (nr_code_hold / nr_code_let) or used in the last seconds; packed copies wait for the next pipeline that wants them
