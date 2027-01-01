@@ -3,6 +3,7 @@
 #include "../../host/cpu_roles.h"   // (thread roles by the phone's cores)
 #include "vk_quirks.h"   // (Q_*: the older engine's driver rules, decided in nr_quirk.c)
 #include "nr.h"
+#include <errno.h>
 #include "../tex/nvn_fmt_vk.h"
 #include "../tex/nvn_deswizzle.h"
 #include "../tex/bc_decode.h"
@@ -307,14 +308,22 @@ nr_img *nr_img_for(const tex_t *t) {
 //   memory only growing (#422: a 4 GB phone closed by Android after a while). Only plain textures: never a render target, an image the GPU wrote, a
 //   resolution-scaled one or its twin (other parts keep pointers to those); their memory goes to the grave (freed some frames later)
 void nr_grave_add(int kind, uint64_t h, uint64_t h2);   // (below: freed some frames later)
+static uint64_t g_pre_unused;   // (below)
 static void pre_used(nr_img *x);   // (below: an image uploaded ahead and never drawn gives its bytes back to the worker's budget)
-void nr_tex_pool_gone(const void *base, uint64_t size) {
-    if (!N.dev || !size) return;
-    uint64_t freed = 0, kept = 0; int n = 0;
+static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes); static void reg_forget(void);   // (reg_forget: below, with the registrations)
+void nr_tex_pool_gone(const void *base, uint64_t size) { imgs_gone(base, size, 0, NULL); }
+// The phone is short of memory (nr_memory.c, at a frame's end on the drawing thread): the images uploaded ahead and not drawn yet; the first draw of one makes and uploads it as if it had never been ahead
+int nr_img_drop_ahead(uint64_t *bytes) { return imgs_gone(NULL, 0, 1, bytes); }
+void nr_img_stats(uint64_t *all, uint64_t *targets, uint64_t *ahead) { uint64_t g = 0; pthread_mutex_lock(&g_tmu);
+    for (int h = 0; h < IMG_HASH; h++) for (nr_img *x = g_imgs[h]; x; x = x->next) if (x->gpu) g += x->bytes;
+    pthread_mutex_unlock(&g_tmu); *all = atomic_load(&g_img_bytes); *targets = g; *ahead = __atomic_load_n(&g_pre_unused, __ATOMIC_RELAXED); }
+static int imgs_gone(const void *base, uint64_t size, int ahead, uint64_t *bytes) {   // ahead: every image uploaded ahead and not drawn; else those of the pool at base
+    if (!N.dev || (!size && !ahead)) return 0;
+    uint64_t freed = 0, kept = 0; int n = 0; nr_img *gone = NULL;
     const uint8_t *lo = (const uint8_t *)base, *hi = lo + size;
     pthread_mutex_lock(&g_tmu);
     for (int h = 0; h < IMG_HASH; h++) for (nr_img **pp = &g_imgs[h]; *pp; ) { nr_img *x = *pp;
-        if (!(x->mem >= lo && x->mem < hi)) { pp = &x->next; continue; }
+        if (ahead ? !x->pre_bytes || x->pre : !(x->mem >= lo && x->mem < hi)) { pp = &x->next; continue; }
         if (x->gpu || x->elig || x->twin_img || (x->scaled && !x->drop) || (x->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT)) && x->wr_p) { kept++; pp = &x->next; continue; }
         pre_wait_locked(x);
         pre_used(x);   // (uploaded ahead, never drawn, now gone: before 12-08 its bytes stayed on the budget for good and later areas' textures went to their first draw)
@@ -322,11 +331,16 @@ void nr_tex_pool_gone(const void *base, uint64_t size) {
         if (x->img) nr_grave_add(0, (uint64_t)(uintptr_t)x->img, (uint64_t)(uintptr_t)x->dmem);
         for (int i = 0; i < x->nviews; i++) if (x->views[i].v) nr_grave_add(1, (uint64_t)(uintptr_t)x->views[i].v, 0);
         atomic_fetch_sub(&g_img_bytes, x->bytes); freed += x->bytes; n++;
-        free(x->views); free(x); }
+        free(x->views); x->mem = NULL; x->next = gone; gone = x; }
+    if (gone) reg_forget();
+    while (gone) { nr_img *x = gone; gone = x->next; free(x); }
     pthread_mutex_unlock(&g_tmu);
+    if (bytes) *bytes = freed;
+    if (ahead) return n;
     static uint64_t tot; tot += freed;
     if (n || kept) NLOG("textures: a pool of %.1f MB went: %d images freed (%.1f MB), %llu kept (targets); %.1f MB of images live, %.1f MB freed so far",
                         size / 1048576.0, n, freed / 1048576.0, (unsigned long long)kept, atomic_load(&g_img_bytes) / 1048576.0, tot / 1048576.0);
+    return n;
 }
 void nr_img_each(void (*fn)(nr_img *x, void *u), void *u) { for (int h = 0; h < IMG_HASH; h++) for (nr_img *x = g_imgs[h]; x; x = x->next) fn(x, u); }
 void nr_img_each_locked(void (*fn)(nr_img *x, void *u), void *u) { pthread_mutex_lock(&g_tmu); nr_img_each(fn, u); pthread_mutex_unlock(&g_tmu); }   // (a live game: a pool's images are freed under g_tmu)
@@ -516,11 +530,11 @@ static void *pre_stage_get(VkDeviceSize n, VkDeviceSize align, VkBuffer *b, VkDe
     VkDeviceSize sz = n > (32u << 20) ? n : (32u << 20); void *m = NULL;
     VkBuffer nb = nr_buf_make(sz, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &m, &s->c[s->n].m);
     if (!nb || !m) return NULL;
-    s->c[s->n].b = nb; s->c[s->n].map = m; s->c[s->n].size = sz; s->c[s->n].used = n; *b = nb; *o = 0; return s->c[s->n++].map;
+    s->c[s->n].b = nb; s->c[s->n].map = m; s->c[s->n].size = sz; g_nr_stage += sz; s->c[s->n].used = n; *b = nb; *o = 0; return s->c[s->n++].map;
 }
+static void pre_stage_drop(pre_stage *s, int from) { for (int i = from; i < s->n; i++) { g_nr_stage -= s->c[i].size; nrv.vkDestroyBuffer(N.dev, s->c[i].b, NULL); nrv.vkFreeMemory(N.dev, s->c[i].m, NULL); } if (s->n > from) s->n = from; }
 static void pre_stage_trim(pre_stage *s) {   // (after a batch: the first buffer kept, the rest given back; a load's burst does not hold hundreds of MB of staging)
-    for (int i = 1; i < s->n; i++) { nrv.vkDestroyBuffer(N.dev, s->c[i].b, NULL); nrv.vkFreeMemory(N.dev, s->c[i].m, NULL); }
-    if (s->n > 1) s->n = 1; if (s->n) s->c[0].used = 0;
+    pre_stage_drop(s, 1); if (s->n) s->c[0].used = 0;
 }
 // every page of [p, p + n) mapped (mincore fails with ENOMEM on a hole): the worker reads a texture some time after the game handed it over
 static int range_mapped(const void *p, size_t n) {
@@ -574,6 +588,15 @@ static void pre_gpu_measure(uint64_t gbytes, uint64_t ns) {
     double r = (double)ns / (double)gbytes;
     g_pre_bc_est = g_pre_bc_est <= 0 || r > g_pre_bc_est ? (g_pre_bc_est <= 0 ? r : 0.5 * g_pre_bc_est + 0.5 * r) : 0.9 * g_pre_bc_est + 0.1 * r;
 }
+// A texture as the budget and the batches count it: the game's packed bytes, but where this GPU has no BC and it is decoded (PowerVR, Arm's driver before r49 on the G615, the player's
+//   "off" for transcoding) what its image takes, 2 to 8 times that: the budget of 512 MB let 1 to 4 GB of images be made ahead, and a batch of 24 MB took up to 192 MB of staging
+//   (12-31). x: its image once there (then to the byte). Transcoded ones as before. DM_NR_PRE_REAL=0: the packed bytes for all, as before
+static uint64_t pre_size(const tex_t *t, const nr_img *x) {
+    int k = nvn_fmt_vk_decode(t->d.format); if (!k || nvn_fmt_vk_transcode(t->d.format)) return t->L.size;
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_NR_PRE_REAL"); on = !(e && !strcmp(e, "0"));   // (the worker's thread alone asks)
+        NLOG("packaged textures: decoded on this GPU: counted ahead at %s (DM_NR_PRE_REAL)", on ? "what their images take, 2 to 8 times the game's bytes" : "the game's bytes"); }
+    return !on ? t->L.size : x && x->bytes ? x->bytes : t->L.size / (uint64_t)bc_block_bytes(k) * 16 * (uint64_t)bc_texel_bytes(k);
+}
 static void *pre_main(void *a) {
     (void)a;
 #ifdef __ANDROID__
@@ -596,12 +619,14 @@ static void *pre_main(void *a) {
         int ng = 0; size_t bytes = 0; uint64_t pre_lim = nr_upload_split_bytes(); if (!pre_lim || pre_lim > (24u << 20)) pre_lim = 24u << 20;   // (DM_NR_UPLOAD_SPLIT_MB, nr_core.c)
         int play = pre_playing(); uint64_t gbytes = 0, glim = pre_gpu_lim(pre_lim, play);   // (the BC textures the GPU converts: pre_gpu_lim above)
         pthread_mutex_lock(&g_pre_mu);
-        while (g_pre_tail == g_pre_head) pthread_cond_wait(&g_pre_qcv, &g_pre_mu);
+        while (g_pre_tail == g_pre_head) {   // (nothing to do for 2 s: its staging goes back, 32 MB of it stayed for good until 12-30. The batch before is done)
+            struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += 2; int r = st.n && !nr_scratch_keep() ? pthread_cond_timedwait(&g_pre_qcv, &g_pre_mu, &t) : pthread_cond_wait(&g_pre_qcv, &g_pre_mu);
+            if (r == ETIMEDOUT && g_pre_tail == g_pre_head) { pthread_mutex_unlock(&g_pre_mu); pre_stage_drop(&st, 0); pthread_mutex_lock(&g_pre_mu); } }
         while (g_pre_tail != g_pre_head && ng < PRE_BATCH) {
             const tex_t *n = &g_preq[g_pre_tail % PRE_N]; int gc = pre_gpu_conv(n);
             if (pre_gpu_too_big(n, play)) { g_pre_tail++; __atomic_add_fetch(&g_pre_big, 1, __ATOMIC_RELAXED); continue; }   // (its first draw converts it, if it comes)
-            if (ng && (bytes + n->L.size > pre_lim || (gc && gbytes + n->L.size > glim))) break;
-            got[ng] = *n; g_pre_tail++; bytes += n->L.size; if (gc) gbytes += n->L.size; ng++;
+            uint64_t sz = pre_size(n, NULL); if (ng && (bytes + sz > pre_lim || (gc && gbytes + n->L.size > glim))) break;
+            got[ng] = *n; g_pre_tail++; bytes += sz; if (gc) gbytes += n->L.size; ng++;
         }
         pthread_mutex_unlock(&g_pre_mu);
         struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -611,9 +636,9 @@ static void *pre_main(void *a) {
         int nx = 0; uint64_t gdone = 0;   // (gdone: the BC textures of the batch the GPU converts, as recorded)
         for (int i = 0; i < ng; i++) {
             tex_t *t = &got[i];
-            if (__atomic_load_n(&g_pre_unused, __ATOMIC_RELAXED) + t->L.size > pre_budget()) { __atomic_add_fetch(&g_pre_full, 1, __ATOMIC_RELAXED); continue; }   // (over the budget: its first draw uploads it)
+            if (__atomic_load_n(&g_pre_unused, __ATOMIC_RELAXED) + pre_size(t, NULL) > (nr_memory_short() ? pre_budget() / 4 : pre_budget())) { __atomic_add_fetch(&g_pre_full, 1, __ATOMIC_RELAXED); continue; }   // (over the budget: its first draw uploads it)
             if (!range_mapped(t->mem, t->L.size)) { __atomic_add_fetch(&g_pre_gone, 1, __ATOMIC_RELAXED); continue; }   // (its memory unmapped since: a virtual pool released)
-            if (!g_pre_test) { VkBuffer pb; VkDeviceSize po, pl; if (!nr_pool_buf((uint64_t)(uintptr_t)t->mem, &pb, &po, &pl) || pl < t->L.size) { __atomic_add_fetch(&g_pre_gone, 1, __ATOMIC_RELAXED); continue; } }   // (its pool gone since: nothing to read)
+            if (!g_pre_test) { VkDeviceSize pl; if (!nr_pool_has((uint64_t)(uintptr_t)t->mem, &pl) || pl < t->L.size) { __atomic_add_fetch(&g_pre_gone, 1, __ATOMIC_RELAXED); continue; } }   // (its pool gone since: nothing to read)
             VkFormat f = nr_vkfmt(t->d.format, NULL); uint32_t h = img_hash(t->mem); nr_img *x;
             pthread_mutex_lock(&g_tmu);
             for (x = g_imgs[h]; x; x = x->next) if (x->mem == t->mem && same_shape(&x->d, &t->d) && fmt_class_same(x->fmt, f)) break;
@@ -626,7 +651,7 @@ static void *pre_main(void *a) {
             if (reup_on() && t->L.size) { nvn_dirty_protect(t->mem, t->L.size); x->stamp = x->seen = nvn_dirty_now(); x->span = nvn_dirty_span(t->mem, t->L.size); }   // (before the read, as nr_img_ready)
             img_upload(x, t, 0, cb, pre_stage_get, &st);
             if (pre_gpu_conv(t)) gdone += t->L.size;
-            xs_n[nx] = t->L.size; xs[nx++] = x;
+            xs_n[nx] = pre_size(t, x); xs[nx++] = x;
         }
         if (qp) nrv.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, 1);
         nr_barrier_all(cb); nrv.vkEndCommandBuffer(cb);
@@ -724,9 +749,10 @@ VkImageView nr_view_get(nr_img *x, VkImageViewType vt, VkFormat fmt, uint32_t lv
 }
 
 // ---------- Registrations ----------
-// x: the registration's image once nr_img_for found it (images are never dropped, so it holds until the ID is registered again; gen tells a store that raced a new registration)
+// x: the registration's image once nr_img_for found it (it holds until the ID is registered again, or the image is freed: imgs_gone; gen tells a store that raced a new registration)
 typedef struct { int ok, has_v; tex_t t; view_t v; nr_img *x; uint32_t gen; } treg_t;
 static treg_t *g_treg; static int g_ntreg;
+static void reg_forget(void) { for (int i = 0; i < g_ntreg; i++) if (g_treg[i].x && !g_treg[i].x->mem) g_treg[i].x = NULL; }   // (under g_tmu, before the images are freed. Until 12-31 a registration kept its freed image's address, and a bind of that ID afterwards read freed memory)
 typedef struct { int ok; samp_par p; VkSampler s, sn; float sb; } sreg_t;   // (sb: the scale bias s / sn were made with)
 static sreg_t *g_sreg; static int g_nsreg;
 void nr_reg_tex(int id, const tex_t *t, const view_t *v) {

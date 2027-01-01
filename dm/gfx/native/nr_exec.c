@@ -233,6 +233,7 @@ void nr_img_overwritten(nr_img *x) { if (!x) return; nr_img_read(x); x->wr_p = 0
 int g_nr_sgsr_bind;
 void nr_exec_frame_end(void) {
     { void nr_gpu_floor_beat(void); nr_gpu_floor_beat(); }   // (DM_NR_GPU_FLOOR=1: nr_gpufloor.c, peanuts-native's clock floor)
+    nr_memory_frame();   // (the phone short of memory: nr_memory.c)
     nr_res_frame();   // (resolution scale: DM_NR_RES_SCALE=auto)
     nr_pso_evict();   // (Q_PIPE_KEEP / DM_VK_PIPE_KEEP: pipelines capped, nr_shader.c)
     g_st_fr++;   // (stores left out: each image's passes counted from 0 again)

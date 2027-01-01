@@ -473,9 +473,10 @@ static void *combo_hold_main(void *p) {
     return NULL;
 }
 void nvn_vk_mem_pressure(int why) __attribute__((weak));   // nvn_vk.c mp_serve: the engine's caches given back at the next present
+void nr_mem_pressure(int why) __attribute__((weak)); void nr_memory_log(void) __attribute__((weak));   // the same with the native renderer drawing (nr_memory.c); its GPU memory in one line
 JNIEXPORT void JNICALL Java_com_nxnative_GameActivity_nativeTrimMemory(JNIEnv *env, jclass c, jint level) {   // GameActivity.java onTrimMemory
     (void)env; (void)c; fprintf(stderr, "[mem] Android: trim memory, level %d\n", (int)level);
-    if (nvn_vk_mem_pressure) nvn_vk_mem_pressure(level >= 20 ? 3 : 2);   // (20 TRIM_MEMORY_UI_HIDDEN and up: the game is off the screen)
+    if (nvn_vk_mem_pressure) nvn_vk_mem_pressure(level >= 20 ? 3 : 2); if (nr_mem_pressure) nr_mem_pressure(level >= 20 ? 3 : 2);   // (20 TRIM_MEMORY_UI_HIDDEN and up: the game is off the screen)
 }
 JNIEXPORT jlong JNICALL Java_com_nxnative_GameActivity_nativeFrames(JNIEnv *env, jclass c) { (void)env; (void)c; return dm_nvn_frame_count ? (jlong)dm_nvn_frame_count() : -1; }   // the performance overlay's fps
 // The performance overlay's line as a premultiplied RGBA picture (GameActivity.java perfBitmap), w x h at x, y in window pixels: the native renderer draws it into the frame
@@ -1846,8 +1847,13 @@ static void *log_mirror(void *p) {
               if (!last_ask || av < last_ask * 85 / 100 || (n - t_ask) * 5 >= 60) {
                   fprintf(stderr, "[mem] the phone's available memory is low: %ld MB (mark %ld MB); %ld MB of the app swapped\n", av, low, kb_of("/proc/self/status", "VmSwap:") / 1024);
                   extern void nvn_vk_mem_pressure(int why) __attribute__((weak)); if (nvn_vk_mem_pressure) nvn_vk_mem_pressure(1);
+                  if (nr_mem_pressure) nr_mem_pressure(1);
+#ifdef M_PURGE
+                  mallopt(M_PURGE, 0);   // (the C allocator's free memory, on this thread)
+#endif
                   last_ask = av; t_ask = n; } }
           else if (av >= 0) last_ask = 0; }
+        if (n % 12 == 6 && nr_memory_log) nr_memory_log();
         if (n % 6 == 0) fprintf(stderr, "[mem] app %ld MB resident (%ld MB swapped), phone %ld MB available of %ld MB; heat %s\n", kb_of("/proc/self/status", "VmRSS:") / 1024,
                                 kb_of("/proc/self/status", "VmSwap:") / 1024, kb_of("/proc/meminfo", "MemAvailable:") / 1024, kb_of("/proc/meminfo", "MemTotal:") / 1024, thermal_text(th, sizeof th));
         // A freeze report: no frame shown for two of these 5 s looks (5 to 10 s) while the game is in the foreground with its window: what each guest thread waits on is
@@ -1977,8 +1983,8 @@ static void host_start(void) {
     //   timer (M_DECAY_TIME 1) instead of at once. DM_MALLOC_TUNE=0: the system's defaults
     { const char *mt = getenv("DM_MALLOC_TUNE");
       if (!(mt && !strcmp(mt, "0"))) {
-          int a = mallopt(M_DECAY_TIME, 1), b = mallopt(M_CACHE_COUNT_MAX, 128), c = mallopt(M_CACHE_SIZE_MAX, 64 << 20);
-          fprintf(stderr, "boot: allocator: large blocks cached for reuse (decay %s, cache count %s, cache size 64 MB %s)\n", a ? "on" : "refused", b ? "128" : "refused", c ? "set" : "refused");
+          int mb = mem_tier_heap_mb(kb_of("/proc/meminfo", "MemTotal:")), a = mallopt(M_DECAY_TIME, 1), b = mallopt(M_CACHE_COUNT_MAX, 128), c = mallopt(M_CACHE_SIZE_MAX, mb << 20);   // (phones of 6 GB and less: blocks up to 8 MB, the driver's per-frame ones are smaller)
+          fprintf(stderr, "boot: allocator: large blocks cached for reuse (decay %s, cache count %s, cache size %d MB %s)\n", a ? "on" : "refused", b ? "128" : "refused", mb, c ? "set" : "refused");
       } }
     { const char *s = getenv("DM_BUILD_SIGNER");
       if (s && !strcmp(s, "official")) fprintf(stderr, "boot: build: official (signed with the release key)\n");

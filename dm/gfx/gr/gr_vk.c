@@ -208,11 +208,12 @@ static struct { int open, rp, pidx, stw, narrow, dsw, dsr; uint8_t skip[9]; uint
 static uint64_t g_ld_skipped;
 static int ldskip_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_GR_LOADSKIP"); v = e ? atoi(e) : 0; if (v) NLOG("[gr] loads left out (DM_GR_LOADSKIP=%d)%s", v, v == 2 ? ": as magenta, a test" : ""); } return v; }
 static int fs_kills(nr_shader *fs) {   // (OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation: some pixels may go unwritten)
-    if (!fs || !fs->code) return 1;
+    if (!fs || !fs->nw) return 1;
     static nr_shader *seen[4096]; static uint8_t res[4096]; unsigned h = (unsigned)(((uintptr_t)fs >> 4) * 2654435761u) & 4095;
     for (unsigned k = 0; k < 4096; k++, h = (h + 1) & 4095) { if (seen[h] == fs) return res[h]; if (!seen[h]) break; }
+    if (!nr_code_hold(fs)) return 1;
     int r = 0; for (size_t i = 5; i < fs->nw; ) { uint32_t wc = fs->code[i] >> 16, op = fs->code[i] & 0xffff; if (!wc) { r = 1; break; } if (op == 252 || op == 4416 || op == 5380) { r = 1; break; } i += wc; }
-    if (!seen[h]) { seen[h] = fs; res[h] = (uint8_t)r; } return r;
+    nr_code_let(fs); if (!seen[h]) { seen[h] = fs; res[h] = (uint8_t)r; } return r;
 }
 static uint32_t fmt_chans(uint32_t f) {   // (the channel-mask bits a format has)
     switch (f) { case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
@@ -1052,8 +1053,8 @@ static int spv_cfill(const uint32_t *w, size_t n) {
     free(f); free(pt); return !bad && stores > 0;
 }
 static uint64_t cfill_tag(nr_shader *s) {   // (0: not a constant-fill writer)
-    if (!s || !s->vcode) return 0;
-    if (!s->cfill) s->cfill = spv_cfill(s->vcode, s->vnw) ? 1 : -1;
+    if (!s || !s->vnw) return 0;
+    if (!s->cfill) { if (!nr_code_hold(s)) return 0; s->cfill = spv_cfill(s->vcode, s->vnw) ? 1 : -1; nr_code_let(s); }
     if (s->cfill < 0) return 0;
     uint64_t t; memcpy(&t, s->key, 8); return t | 1;
 }

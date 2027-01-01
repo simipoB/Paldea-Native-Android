@@ -299,6 +299,7 @@ static void init_dev(void) {
     if (N.maxpush) { VkPhysicalDevicePushDescriptorPropertiesKHR pp = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR };
         VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pp }; nrv.vkGetPhysicalDeviceProperties2(N.pd, &p2);
         nrv.vkCmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)nrv.vkGetDeviceProcAddr(N.dev, "vkCmdPushDescriptorSetKHR"); N.maxpush = nrv.vkCmdPushDescriptorSetKHR ? pp.maxPushDescriptors : 0; NLOG("push descriptors: programs with up to %u descriptors", N.maxpush); }
+    nr_memory_install();   // (every allocation counted, nr_memory.c)
     guard_install();   // (the lost-device and hang guard, below nr_mt's and nr_mm's wrappers: they call it)
     nr_mt_install();   // (DM_NR_MT: the submission's commands recorded on worker threads, nr_mt.c; after every vkCmd* is loaded, before anything records)
     { void nr_mm_install(void); nr_mm_install(); }   // (DM_NR_MM=<folder>, a PC test: the frame written out for the Mali cost model, nr_mm.c)
@@ -359,7 +360,7 @@ static void bc_layer_setup(void) {
 
 // ---------- Game memory pools ----------
 enum { PK_IMPORT, PK_FD, PK_OWN };   // pool_ent.fd: imported host memory (the entry owns buffer + memory), nr_pool_fd.c's mapping, our own memory (g_own owns them)
-typedef struct { const uint8_t *base; uint64_t size; VkBuffer buf; VkDeviceMemory mem; VkDeviceSize shift; int fd; } pool_ent;   // fd: PK_*   // shift: base - the imported range's start
+typedef struct { const uint8_t *base; uint64_t size; VkBuffer buf; VkDeviceMemory mem; VkDeviceSize shift; int fd, flags, read; } pool_ent;   // (flags: the game's NVN flags; read: the GPU was given an address in it as a buffer, nr_memory.c's count)   // fd: PK_*   // shift: base - the imported range's start
 static pool_ent *g_pools; static int g_npools, g_cpools;
 static pthread_mutex_t g_pmu = PTHREAD_MUTEX_INITIALIZER;
 // Each thread keeps the pool its last lookup hit: draws mostly read the same pool again, and then no lock or search is needed. g_pgen moves on every add or
@@ -370,7 +371,7 @@ static void pool_put(const void *mem, uint64_t size, VkBuffer b, VkDeviceMemory 
     pthread_mutex_lock(&g_pmu);
     if (g_npools == g_cpools) { g_cpools = g_cpools ? 2 * g_cpools : 64; g_pools = realloc(g_pools, g_cpools * sizeof *g_pools); }
     int i = g_npools; while (i > 0 && g_pools[i - 1].base > (const uint8_t *)mem) { g_pools[i] = g_pools[i - 1]; i--; }
-    g_pools[i] = (pool_ent){ mem, size, b, dm, shift, fd }; g_npools++;
+    g_pools[i] = (pool_ent){ mem, size, b, dm, shift, fd, 0, 0 }; g_npools++;
     __atomic_add_fetch(&g_pgen, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_pmu);
 }
@@ -514,7 +515,9 @@ static int bare_on(void) { static int v = -1; if (v < 0) { const char *e = geten
     // (asked from nr_pool_add_ex only, which the renderer selector calls when the native renderer runs: the older engine (nvn_vk.c) backs every pool as before)
 int nr_pool_bare(const void *mem, uint64_t size, int flags);
 int nr_pool_bare(const void *mem, uint64_t size, int flags) {   // (nr_api.c nr_pool_add_ex, and hle_nvn.c MemoryPoolInitialize for a Switch 2 program: 1 = left bare, not added; a pool already left bare answers 1 again)
+    extern int rsel_native(void) __attribute__((weak));
     if (!mem || !size || (flags & 0x281) != 0x81 || !bare_on()) return 0;
+    if (rsel_native && !rsel_native()) return 0;   // (a build with both renderers and the older one drawing: it backs every pool)
     pthread_mutex_lock(&g_pmu); for (int i = 0; i < g_nbare; i++) if (g_bare[i].base == mem) { pthread_mutex_unlock(&g_pmu); return 1; }   // (asked by both callers)
     int ok = g_nbare < NBARE; if (ok) { g_bare[g_nbare].base = mem; g_bare[g_nbare].size = size; g_nbare++; } pthread_mutex_unlock(&g_pmu);
     if (ok) { pool_tally("render targets (CPU no access, compressible)", "nothing: their images are the renderer's own (DM_NR_RTPOOL_BARE)", size);
@@ -523,6 +526,17 @@ int nr_pool_bare(const void *mem, uint64_t size, int flags) {   // (nr_api.c nr_
 }
 static int bare_has(uint64_t addr) { for (int i = 0; i < g_nbare; i++) if (addr - (uint64_t)(uintptr_t)g_bare[i].base < g_bare[i].size) return 1; return 0; }   // (under g_pmu)
 
+void nr_pool_flags(const void *mem, int flags) { uint64_t n = 0; pthread_mutex_lock(&g_pmu); for (int i = 0; i < g_npools; i++) if (g_pools[i].base == mem) { g_pools[i].flags = flags; n = g_pools[i].size; break; } pthread_mutex_unlock(&g_pmu);   // (after nr_pool_add)
+    static _Atomic int said, big; if (!mem || flags < 0 || n < 4u << 20) return;   // (said: the first 24 of 4 MB and more, and those of 100 MB and more however many came before: whether such a one could be left bare shows in its flags)
+    if (n >= 100u << 20 ? atomic_fetch_add(&big, 1) < 200 : atomic_fetch_add(&said, 1) < 24) NLOG("pools: %p, %.1f MB, flags %#x: with GPU memory", mem, n / 1048576.0, flags); }
+void nr_pool_stats(nr_pool_stat *s) { memset(s, 0, sizeof *s); pthread_mutex_lock(&g_pmu);
+    for (int i = 0; i < g_npools; i++) { const pool_ent *p = &g_pools[i]; s->live += p->size; s->n++; if (!p->read) { s->unread += p->size; s->nunread++; if (p->size > s->big) { s->big = p->size; s->big_flags = p->flags; } } }
+    for (int i = 0; i < g_nbare; i++) { s->bare += g_bare[i].size; s->nbare++; }
+    pthread_mutex_unlock(&g_pmu); }
+int nr_pool_has(uint64_t addr, VkDeviceSize *left) { int ok = 0; pthread_mutex_lock(&g_pmu); int lo = 0, hi = g_npools - 1, hit = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_pools[m].base <= addr) { hit = m; lo = m + 1; } else hi = m - 1; }
+    if (hit >= 0) { uint64_t o = addr - (uint64_t)(uintptr_t)g_pools[hit].base; if (o < g_pools[hit].size) { ok = 1; if (left) *left = g_pools[hit].size - o; } }
+    pthread_mutex_unlock(&g_pmu); return ok; }
 void nr_pool_add(const void *mem, uint64_t size) {
     nr_init();
     if (!N.dev || !mem || !size) return;
@@ -574,7 +588,7 @@ int nr_pool_buf(uint64_t addr, VkBuffer *b, VkDeviceSize *off, VkDeviceSize *lef
     int lo = 0, hi = g_npools - 1, hit = -1;
     while (lo <= hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_pools[m].base <= addr) { hit = m; lo = m + 1; } else hi = m - 1; }
     int ok = hit >= 0 && addr < (uint64_t)(uintptr_t)g_pools[hit].base + g_pools[hit].size;
-    if (ok) { const pool_ent *p = &g_pools[hit]; uint64_t o = addr - (uint64_t)(uintptr_t)p->base; *b = p->buf; *off = p->shift + o; if (left) *left = p->size - o;
+    if (ok) { g_pools[hit].read = 1; const pool_ent *p = &g_pools[hit]; uint64_t o = addr - (uint64_t)(uintptr_t)p->base; *b = p->buf; *off = p->shift + o; if (left) *left = p->size - o;
         t_plast.gen = gen; t_plast.base = (uint64_t)(uintptr_t)p->base; t_plast.size = p->size; t_plast.buf = p->buf; t_plast.shift = p->shift; }
     if (!ok && g_nbare && bare_has(addr)) NRED_ONCE(rtbare, "a buffer read from a render-target pool left without GPU memory (%#llx): DM_NR_RTPOOL_BARE=0 backs them again", (unsigned long long)addr);
     pthread_mutex_unlock(&g_pmu);
@@ -582,7 +596,15 @@ int nr_pool_buf(uint64_t addr, VkBuffer *b, VkDeviceSize *off, VkDeviceSize *lef
 }
 
 // ---------- Submissions ----------
-enum { NSUB = 4, CHUNK = 32u << 20 };
+// Scratch chunks of 8 MB (32 until 12-30: each of the four slots held one whole from its first use, 128 MB on every phone for the few MB a frame writes). A load's burst takes
+//   more of them; one its slot has not touched for CHUNK_IDLE submissions goes back, at once when the phone is short of memory (nr_memory.c). The slot's fence has passed then, and
+//   nothing keeps a scratch place beyond its submission. The last one stays
+enum { NSUB = 4, CHUNK = 8u << 20, CHUNK_IDLE = 150 };
+uint64_t g_nr_scratch, g_nr_scratch_most, g_nr_stage;
+int nr_scratch_keep(void) {   // DM_NR_SCRATCH_KEEP=1: chunks of 32 MB, all kept, as is the upload worker's staging (nr_tex.c pre_main)
+    static int v = -1; if (v < 0) { const char *e = getenv("DM_NR_SCRATCH_KEEP"); v = e && *e && *e != '0'; NLOG("uploads' scratch: %s", v ? "pieces of 32 MB, all kept, and the worker's staging too (DM_NR_SCRATCH_KEEP=1)" : "pieces of 8 MB, those not used for a while given back, and the worker's staging too (DM_NR_SCRATCH_KEEP=1: 32 MB, all kept)"); }
+    return v;
+}
 static nr_sub g_subs[NSUB]; static int g_subi;
 static uint64_t g_fence_next = 1, g_fence_done;
 static uint64_t g_pre_up;   // (texture bytes in the current set-up command buffer: nr_pre_uploaded)
@@ -949,8 +971,10 @@ void *nr_arena(VkDeviceSize n, VkDeviceSize align, VkBuffer *b, VkDeviceSize *of
     if (align < 16) align = 16; if (align < N.props.limits.minUniformBufferOffsetAlignment) align = N.props.limits.minUniformBufferOffsetAlignment;
     if (align < N.props.limits.minStorageBufferOffsetAlignment) align = N.props.limits.minStorageBufferOffsetAlignment;
     for (nr_chunk *c = s->arena; c; c = c->next) { VkDeviceSize at = (c->used + align - 1) & ~(align - 1); if (at + n <= c->size) { c->used = at + n; *b = c->buf; *off = at; return c->map + at; } }
-    nr_chunk *c = calloc(1, sizeof *c); c->size = n > CHUNK ? n : CHUNK;
+    nr_chunk *c = calloc(1, sizeof *c); if (!c) return NULL; VkDeviceSize one = nr_scratch_keep() ? 32u << 20 : CHUNK; c->size = n > one ? n : one;
     void *m; c->buf = nr_buf_make(c->size, BUF_ALL, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &m, &c->mem); c->map = m;
+    if (!c->buf || !m) { free(c); NRED_ONCE(3, "no scratch memory for %llu bytes", (unsigned long long)n); return NULL; }
+    g_nr_scratch += c->size; if (g_nr_scratch > g_nr_scratch_most) g_nr_scratch_most = g_nr_scratch;
     c->next = s->arena; s->arena = c; c->used = n; *b = c->buf; *off = 0; return c->map;
 }
 VkDescriptorSet nr_desc_alloc(VkDescriptorSetLayout l) {
@@ -1016,6 +1040,12 @@ static void reset_take(nr_sub *s) {   // at the slot's next use: wait for the he
     pthread_mutex_lock(&g_rmu); while (g_rst[i] == 1) pthread_cond_wait(&g_rcv, &g_rmu); done = g_rst[i] == 2; g_rst[i] = 0; pthread_mutex_unlock(&g_rmu);
     if (!done) pools_reset(s);
 }
+static void chunks_begin(nr_sub *s) {   // (the slot's fence has passed: its scratch is free again)
+    int most = nr_scratch_keep() ? 0x7fffffff : nr_memory_short() ? 2 : CHUNK_IDLE;
+    for (nr_chunk **pp = &s->arena; *pp; ) { nr_chunk *c = *pp; c->idle = c->used ? 0 : c->idle + 1; c->used = 0;
+        if (c->idle < most || (pp == &s->arena && !c->next)) { pp = &c->next; continue; }
+        *pp = c->next; g_nr_scratch -= c->size; nrv.vkDestroyBuffer(N.dev, c->buf, NULL); nrv.vkFreeMemory(N.dev, c->mem, NULL); free(c); }
+}
 void nr_sub_begin(void) {
     nr_init(); if (!N.dev) return;
     nr_tex_pre_test_flush();   // (DM_NR_PREUPLOAD_TEST only: nr_tex.c)
@@ -1029,7 +1059,7 @@ void nr_sub_begin(void) {
     reset_take(s);
     s->dpi = 0; s->pre_used = 0; s->cb = s->cb0; s->pre = s->pre0; s->spi = 0; g_pre_up = 0;
     if (g_nr_mt) { nr_mt_slot_begin((int)(s - g_subs)); s->cb = nr_mt_vcb(); }   // (DM_NR_MT: a stand-in, its commands recorded by the workers, nr_mt.c)
-    for (nr_chunk *c = s->arena; c; c = c->next) c->used = 0;
+    chunks_begin(s);
     VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     nrv.vkBeginCommandBuffer(s->cb, &bi);
     s->frame = nr_cur_frame(); nr_frame_gpu_pending(s->frame, 1);
