@@ -1203,12 +1203,13 @@ static int pw_hashes(uint64_t *h, int max) {
     for (int a = 1; a < n; a++) for (int b = a; b > 0 && h[2 * (b - 1)] > h[2 * b]; b--) { uint64_t t0 = h[2 * b], t1 = h[2 * b + 1]; h[2 * b] = h[2 * (b - 1)]; h[2 * b + 1] = h[2 * (b - 1) + 1]; h[2 * (b - 1)] = t0; h[2 * (b - 1) + 1] = t1; }
     return n;
 }
+static char g_pw_dir[96]; static void pw_clean(void) { char c[140]; if (!*g_pw_dir) return; snprintf(c, sizeof c, "rm -rf '%s'", g_pw_dir); if (system(c)) {} }   // (10 MB a run stayed in /tmp)
 static void prewarm_work(void) {
     if (getenv("SIMDEV_NO_PREWARM")) { printf("PREWARM skipped (SIMDEV_NO_PREWARM)\n"); return; }
     int N = getenv("SIMDEV_PW_N") ? atoi(getenv("SIMDEV_PW_N")) : 400, OPS = getenv("SIMDEV_PW_OPS") ? atoi(getenv("SIMDEV_PW_OPS")) : 800, NV = N / 4 > 0 ? N / 4 : 1;
     if (N > 65535) N = 65535;
     char dir[96], sub[160], p[300], hex[17]; snprintf(dir, sizeof dir, "/tmp/t_vkdev_pw.%d", (int)getpid()); snprintf(sub, sizeof sub, "%s/b-%s", dir, DMSH_CHAIN);
-    mkdir(dir, 0700); mkdir(sub, 0700);
+    mkdir(dir, 0700); mkdir(sub, 0700); snprintf(g_pw_dir, sizeof g_pw_dir, "%s", dir);
     snprintf(p, sizeof p, "%s/shader_map.tsv", dir); FILE *map = fopen(p, "w"); if (!map) { CHECK(0, "prewarm: no scratch folder %s", dir); return; }
     fprintf(map, "package\tindex\tstage\tkey\tsource\n");
     uint8_t k[8];
@@ -1461,5 +1462,5 @@ int main(void) {
                                                    g_step = "prewarm"; prewarm_work(); }
     printf("%s t_vkdev %s: %d of %d checks failed\n", fails ? "FAIL" : "PASS", profile && *profile ? profile : "(no profile)", fails, checks);
     fflush(stdout);
-    _exit(fails ? 1 : 0);   // (the engine's threads keep running; the device is not torn down)
+    pw_clean(); _exit(fails ? 1 : 0);   // (the engine's threads keep running; the device is not torn down)
 }
